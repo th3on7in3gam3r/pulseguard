@@ -108,7 +108,7 @@ Without this, checks only run while a dashboard tab is open.
 
 Both accept `Authorization: Bearer <CRON_SECRET>` or `x-cron-secret: <CRON_SECRET>`.
 
-- **Vercel:** `vercel.json` already schedules the daily SSL sweep (allowed on every plan). Per-minute crons need Vercel Pro; otherwise point an external scheduler at `/api/cron/tick`.
+- **Vercel (Pro):** `vercel.json` already schedules `/api/cron/tick` every minute and the SSL sweep daily — just set `CRON_SECRET`. On the Hobby plan, remove the tick entry (Hobby only allows daily crons) and use cron-job.org for it instead.
 - **cron-job.org** (free, 1-minute): URL `https://<your-app>/api/cron/tick`, add header `x-cron-secret`.
 - **GitHub Actions:** works for the daily sweep; its 5-minute minimum is too coarse for the tick.
 
