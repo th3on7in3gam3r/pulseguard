@@ -138,7 +138,11 @@ async function dispatchSlack(
           ? 'SSL CERTIFICATE WARNING'
           : payload.event === 'degraded'
             ? 'DEGRADED LATENCY'
-            : 'TEST NOTIFICATION';
+            : payload.event === 'unknown_device'
+              ? 'NEW DEVICE ON NETWORK'
+              : payload.event === 'agent_offline'
+                ? 'NETWORK AGENT OFFLINE'
+                : 'TEST NOTIFICATION';
 
   const slackBody = {
     text: `[${label}] ${payload.monitorName} (${payload.monitorUrl})`,
@@ -193,7 +197,10 @@ async function dispatchPagerDuty(
   const severity =
     payload.event === 'down'
       ? 'critical'
-      : payload.event === 'degraded' || payload.event === 'ssl_expiry'
+      : payload.event === 'degraded' ||
+          payload.event === 'ssl_expiry' ||
+          payload.event === 'unknown_device' ||
+          payload.event === 'agent_offline'
         ? 'warning'
         : 'info';
 
@@ -303,7 +310,11 @@ export async function deliverToChannels(
           ? `PulseGuard SSL WARNING: ${payload.monitorName} (${payload.monitorUrl}) — ${payload.cause}.`
           : payload.event === 'degraded'
             ? `PulseGuard DEGRADED: ${payload.monitorName} (${payload.cause || `latency ${payload.latencyMs}ms`}).`
-            : `PulseGuard TEST: Instant notification routing verified for ${payload.monitorName}.`;
+            : payload.event === 'unknown_device'
+              ? `PulseGuard NETWORK: ${payload.monitorName} on ${payload.monitorUrl} — ${payload.cause}`
+              : payload.event === 'agent_offline'
+                ? `PulseGuard NETWORK: ${payload.monitorName} (${payload.monitorUrl}) — ${payload.cause}`
+                : `PulseGuard TEST: Instant notification routing verified for ${payload.monitorName}.`;
 
   const results: ChannelDispatchResult[] = await Promise.all(
     channels.map(async (channel) => {

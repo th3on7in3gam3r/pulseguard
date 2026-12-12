@@ -31,6 +31,7 @@ import {
   Sun,
   Trash2,
   Wrench,
+  Network,
   X,
   Zap,
 } from 'lucide-react';
@@ -38,6 +39,7 @@ import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
 import { MonitorList } from '@/components/MonitorList';
 import { QuickAddMonitor } from '@/components/QuickAddMonitor';
 import { HistoryPanel } from '@/components/HistoryPanel';
+import { NetworkPanel } from '@/components/network/NetworkPanel';
 import { SystemHealthStrip, useSystemStatus } from '@/components/SystemHealth';
 import type { MonitorActionHandlers } from '@/components/MonitorActionsMenu';
 import { useFirebaseAuth } from '@/components/FirebaseProvider';
@@ -114,7 +116,10 @@ function subscribeNewestFirst(
 
 const SERVER_SCHEDULER_ENABLED = process.env.NEXT_PUBLIC_SERVER_SCHEDULER === 'true';
 
-type ActiveTab = 'overview' | 'incidents' | 'maintenance' | 'integrations' | 'status';
+type ActiveTab = 'overview' | 'network' | 'incidents' | 'maintenance' | 'integrations' | 'status';
+
+/** Network Intelligence UI is hidden unless this build flag is on (off in production). */
+const NETWORK_UI_ENABLED = process.env.NEXT_PUBLIC_NETWORK_INTELLIGENCE === 'true';
 
 export function DashboardApp() {
   const { user, authReady, logOut } = useFirebaseAuth();
@@ -497,6 +502,9 @@ export function DashboardApp() {
 
   const navItems: Array<{ id: ActiveTab; label: string; icon: React.ReactNode }> = [
     { id: 'overview', label: 'Overview', icon: <Activity className="w-4 h-4 shrink-0" /> },
+    ...(NETWORK_UI_ENABLED
+      ? [{ id: 'network' as const, label: 'Network', icon: <Network className="w-4 h-4 shrink-0" /> }]
+      : []),
     { id: 'incidents', label: 'History', icon: <FileText className="w-4 h-4 shrink-0" /> },
     { id: 'maintenance', label: 'Maintenance', icon: <Wrench className="w-4 h-4 shrink-0" /> },
     { id: 'integrations', label: 'Alerts', icon: <Bell className="w-4 h-4 shrink-0" /> },
@@ -505,6 +513,7 @@ export function DashboardApp() {
 
   const tabHeadingMap: Record<ActiveTab, string> = {
     overview: 'Monitors',
+    network: 'Network Intelligence',
     incidents: 'History',
     maintenance: 'Maintenance',
     integrations: 'Alert channels',
@@ -1146,6 +1155,8 @@ export function DashboardApp() {
             />
           )}
 
+          {activeTab === 'network' && NETWORK_UI_ENABLED && user && <NetworkPanel user={user} nowMs={nowTickMs} />}
+
           {activeTab === 'status' && uid && (
             <StatusPageView ownerId={uid} isOwnerEditing />
           )}
@@ -1157,7 +1168,7 @@ export function DashboardApp() {
         aria-label="Primary"
         className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-t border-slate-200 dark:border-slate-800 pb-[env(safe-area-inset-bottom)]"
       >
-        <div className="grid grid-cols-5">
+        <div className="grid" style={{ gridTemplateColumns: `repeat(${navItems.length}, minmax(0, 1fr))` }}>
           {navItems.map((item) => {
             const active = activeTab === item.id;
             const badge =

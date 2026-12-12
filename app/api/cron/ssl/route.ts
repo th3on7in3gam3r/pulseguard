@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { isAuthorizedCron } from '@/lib/server/cron-auth';
 import { isAdminConfigured } from '@/lib/server/firebase-admin';
 import { runDailySslSweep } from '@/lib/server/monitor-runner';
+import { adminDb } from '@/lib/server/firebase-admin';
+import { isNetworkEnabled } from '@/lib/server/network/store';
+import { pruneNetworkData } from '@/lib/server/network/agent-service';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -22,8 +25,9 @@ async function handle(req: NextRequest) {
     );
   }
   const force = req.nextUrl.searchParams.get('force') === '1';
-  const summary = await runDailySslSweep({ budgetMs: 50_000, force });
-  return NextResponse.json({ ok: true, ...summary });
+  const summary = await runDailySslSweep({ budgetMs: 45_000, force });
+  const networkRetention = isNetworkEnabled() ? await pruneNetworkData(adminDb()).catch((e) => ({ error: String(e) })) : null;
+  return NextResponse.json({ ok: true, ...summary, networkRetention });
 }
 
 export const GET = handle;

@@ -2,7 +2,7 @@ export type MonitorStatus = 'up' | 'down' | 'degraded' | 'paused';
 export type CheckStatus = 'up' | 'down' | 'degraded';
 export type IncidentStatus = 'down' | 'resolved';
 export type IntegrationType = 'sms' | 'slack' | 'pagerduty' | 'webhook';
-export type AlertEventType = 'down' | 'recovery' | 'degraded' | 'ssl_expiry';
+export type AlertEventType = 'down' | 'recovery' | 'degraded' | 'ssl_expiry' | 'unknown_device' | 'agent_offline';
 export type AlertLogEvent = AlertEventType | 'test';
 export type DeliveryStatus = 'sent' | 'simulated' | 'failed';
 

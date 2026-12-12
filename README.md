@@ -150,10 +150,27 @@ Create a free check at healthchecks.io with a 5-minute period, put its ping URL 
 - Old checks (>30 days) are deleted by the daily sweep.
 - Add PulseGuard to your phone's home screen (Share → Add to Home Screen) for an app-like console.
 
+## Network Intelligence (preview, Phase 1)
+
+Built on the `feature/network-intelligence` branch, hidden unless both flags are on (see `.env.example`). Phase 1 adds:
+
+- **Network workspace:** health score with its deductions, devices online / trusted / unknown, 24 h internet availability, latency and loss, security events, connected devices with confirmed vs estimated details and trust labels, and local agent management.
+- **Local agent** (`agent/`, Go, standard library only): signed per-agent requests, one-time enrollment codes, heartbeats, discovery of authorised ranges only, commands, local pause, remote disconnect and emergency stop. See `agent/README.md`.
+- **Alerts** through your existing channels for *New network device* and *Network agent offline*, deduplicated.
+- **Security:** server-only writes (Firestore rules are read-only for browsers), org-scoped reads, explicit scan authorisation, replay protection, audit log, retention.
+
+To try it on the branch's preview deployment:
+
+1. Vercel → Settings → Environment Variables, **Preview only**: `NETWORK_INTELLIGENCE_ENABLED=true`, `NEXT_PUBLIC_NETWORK_INTELLIGENCE=true` (plus the existing variables ticked for Preview).
+2. Firebase → Authentication → Authorized domains: add the preview domain.
+3. Deploy the rules (additive: new read-only collections and two new alert event types): `npx firebase deploy --only firestore`.
+4. Open the preview, go to **Network**, add your network and connect an agent.
+
 ## Tests
 
 ```bash
-npm test
+npm test            # web app + network API, incl. the Go agent end to end
+npm run test:agent  # Go agent unit tests
 ```
 
 48 tests, covering:

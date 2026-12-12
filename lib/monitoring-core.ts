@@ -266,8 +266,13 @@ export const MUTE_OPTIONS: ReadonlyArray<{ label: string; ms: number | 'forever'
 ];
 
 export type AlertSeverity = 'critical' | 'warning' | 'info';
-export const EVENT_SEVERITY: Record<'down' | 'degraded' | 'ssl_expiry' | 'recovery' | 'test', AlertSeverity> = {
+export const EVENT_SEVERITY: Record<
+  'down' | 'degraded' | 'ssl_expiry' | 'recovery' | 'test' | 'unknown_device' | 'agent_offline',
+  AlertSeverity
+> = {
   down: 'critical',
+  unknown_device: 'warning',
+  agent_offline: 'warning',
   ssl_expiry: 'warning',
   degraded: 'warning',
   recovery: 'info',

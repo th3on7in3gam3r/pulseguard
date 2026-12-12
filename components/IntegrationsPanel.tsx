@@ -397,7 +397,15 @@ export function IntegrationsPanel({
               <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
                 Trigger Events:
               </span>
-              {(['down', 'recovery', 'degraded', 'ssl_expiry'] as AlertEventType[]).map((ev) => (
+              {(
+                [
+                  'down',
+                  'recovery',
+                  'degraded',
+                  'ssl_expiry',
+                  ...(process.env.NEXT_PUBLIC_NETWORK_INTELLIGENCE === 'true' ? ['unknown_device', 'agent_offline'] : []),
+                ] as AlertEventType[]
+              ).map((ev) => (
                 <label
                   key={ev}
                   className="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer"
@@ -415,7 +423,11 @@ export function IntegrationsPanel({
                         ? 'Recovery Up'
                         : ev === 'ssl_expiry'
                           ? 'SSL Expiry'
-                          : 'Degraded Latency'}
+                          : ev === 'unknown_device'
+                            ? 'New Network Device'
+                            : ev === 'agent_offline'
+                              ? 'Network Agent Offline'
+                              : 'Degraded Latency'}
                   </span>
                 </label>
               ))}

@@ -5,9 +5,23 @@ type Data = Record<string, any>;
 function isSentinel(v: any) {
   return v && typeof v === 'object' && v.constructor?.name?.includes('FieldValue');
 }
-function materialize(data: Data): Data {
-  const out: Data = {};
-  for (const [k, v] of Object.entries(data)) out[k] = isSentinel(v) ? { __serverTimestamp: true } : v;
+/** Applies writes like Firestore: increments, server timestamps and dotted field paths. */
+function materialize(data: Data, prev: Data = {}): Data {
+  const out: Data = { ...prev };
+  for (const [k, v] of Object.entries(data)) {
+    const path = k.split('.');
+    let target = out;
+    for (const seg of path.slice(0, -1)) {
+      target[seg] = { ...(target[seg] ?? {}) };
+      target = target[seg];
+    }
+    const leaf = path[path.length - 1];
+    if (v && typeof v === 'object' && v.constructor?.name === 'NumericIncrementTransform') {
+      target[leaf] = (Number(target[leaf]) || 0) + Number(v.operand);
+    } else {
+      target[leaf] = isSentinel(v) ? { __serverTimestamp: true } : v;
+    }
+  }
   return out;
 }
 
@@ -40,12 +54,16 @@ export class Ref {
   }
   async set(data: Data, opts?: { merge?: boolean }) {
     const prev = opts?.merge ? this.store.get(this.path) ?? {} : {};
-    this.store.set(this.path, { ...prev, ...materialize(data) });
+    this.store.set(this.path, materialize(data, prev));
+  }
+  async create(data: Data) {
+    if (this.store.has(this.path)) throw new Error(`ALREADY_EXISTS: ${this.path}`);
+    this.store.set(this.path, materialize(data));
   }
   async update(data: Data) {
     const prev = this.store.get(this.path);
     if (!prev) throw new Error(`NOT_FOUND: ${this.path}`);
-    this.store.set(this.path, { ...prev, ...materialize(data) });
+    this.store.set(this.path, materialize(data, prev));
   }
   async delete() {
     this.store.delete(this.path);
@@ -103,12 +121,17 @@ export class FakeFirestore {
     return new Query(this.store, name);
   }
   async runTransaction<T>(fn: (tx: any) => Promise<T>): Promise<T> {
+    // Buffered like Firestore: reads first, writes applied only if fn succeeds.
+    const writes: Array<() => Promise<void>> = [];
     const tx = {
       get: (r: Ref) => r.get(),
-      set: (r: Ref, d: Data) => void r.set(d),
-      delete: (r: Ref) => void r.delete(),
+      set: (r: Ref, d: Data) => void writes.push(() => r.set(d)),
+      update: (r: Ref, d: Data) => void writes.push(() => r.update(d)),
+      delete: (r: Ref) => void writes.push(() => r.delete()),
     };
-    return fn(tx);
+    const result = await fn(tx);
+    for (const w of writes) await w();
+    return result;
   }
   batch() {
     const ops: Array<() => Promise<void>> = [];

@@ -3,6 +3,7 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     // Global Safety Net: Default Deny
+
     match /{document=**} {
       allow read, write: if false;
     }
@@ -203,7 +204,7 @@ service cloud.firestore {
         && data.enabled is bool
         && data.events is list && data.events.size() >= 1 && data.events.size() <= 4
         && data.events[0] is string
-        && data.events.hasOnly(['down', 'recovery', 'degraded', 'ssl_expiry'])
+        && data.events.hasOnly(['down', 'recovery', 'degraded', 'ssl_expiry', 'unknown_device', 'agent_offline'])
         && data.secretHeader is string && data.secretHeader.size() <= 200
         && data.lastTriggeredAtMs is int && data.lastTriggeredAtMs >= 0
         && data.lastStatus is string && data.lastStatus.size() <= 100
@@ -226,7 +227,7 @@ service cloud.firestore {
         && data.monitorName is string && data.monitorName.size() >= 1 && data.monitorName.size() <= 100
         && data.channelType in ['sms', 'slack', 'pagerduty', 'webhook']
         && data.channelName is string && data.channelName.size() >= 1 && data.channelName.size() <= 100
-        && data.event in ['down', 'recovery', 'degraded', 'ssl_expiry', 'test']
+        && data.event in ['down', 'recovery', 'degraded', 'ssl_expiry', 'test', 'unknown_device', 'agent_offline']
         && data.deliveryStatus in ['sent', 'simulated', 'failed']
         && data.detail is string && data.detail.size() <= 500
         && data.dispatchedAtMs is int && data.dispatchedAtMs >= 0
@@ -598,5 +599,36 @@ service cloud.firestore {
         );
       allow delete: if isValidTokenHash(tokenHash) && isVerified() && existing().ownerId == request.auth.uid;
     }
+
+    // ===================================================================
+    // Network Intelligence (feature/network-intelligence)
+    // Every network collection is written ONLY by the server (Admin SDK).
+    // Browsers may read documents of orgs they belong to; personal org id = uid.
+    // ===================================================================
+    function isOrgReader(orgId) {
+      return isVerified() && orgId is string && (
+        orgId == request.auth.uid ||
+        exists(/databases/$(database)/documents/orgs/$(orgId)/members/$(request.auth.uid))
+      );
+    }
+
+    match /orgs/{orgId} {
+      allow read: if isOrgReader(orgId);
+      allow write: if false;
+      match /members/{memberUid} {
+        allow read: if isOrgReader(orgId);
+        allow write: if false;
+      }
+    }
+
+    match /sites/{id} { allow read: if isOrgReader(resource.data.orgId); allow write: if false; }
+    match /agents/{id} { allow read: if isOrgReader(resource.data.orgId); allow write: if false; }
+    match /agent_commands/{id} { allow read: if isOrgReader(resource.data.orgId); allow write: if false; }
+    match /devices/{id} { allow read: if isOrgReader(resource.data.orgId); allow write: if false; }
+    match /device_events/{id} { allow read: if isOrgReader(resource.data.orgId); allow write: if false; }
+    match /network_samples/{id} { allow read: if isOrgReader(resource.data.orgId); allow write: if false; }
+    match /security_events/{id} { allow read: if isOrgReader(resource.data.orgId); allow write: if false; }
+    match /audit_logs/{id} { allow read: if isOrgReader(resource.data.orgId); allow write: if false; }
+    // agent_enrollments and agent_nonces: no client access (default deny at the top).
   }
 }

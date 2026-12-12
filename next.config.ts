@@ -20,6 +20,12 @@ const nextConfig: NextConfig = {
     ],
   },
   output: 'standalone',
+  // The IEEE manufacturer database is loaded on demand by the discovery endpoint;
+  // make sure the bundler ships it with that function.
+  serverExternalPackages: ['oui-data'],
+  outputFileTracingIncludes: {
+    '/api/agent/v1/report/discovery': ['./node_modules/oui-data/**/*'],
+  },
   transpilePackages: ['motion'],
   experimental: {
     webpackMemoryOptimizations: true,

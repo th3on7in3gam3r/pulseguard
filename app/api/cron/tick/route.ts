@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { isAuthorizedCron } from '@/lib/server/cron-auth';
 import { isAdminConfigured } from '@/lib/server/firebase-admin';
 import { runDueChecks } from '@/lib/server/monitor-runner';
+import { adminDb } from '@/lib/server/firebase-admin';
+import { isNetworkEnabled } from '@/lib/server/network/store';
+import { sweepAgents } from '@/lib/server/network/agent-service';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -19,8 +22,10 @@ async function handle(req: NextRequest) {
     );
   }
   const monitorId = req.nextUrl.searchParams.get('monitorId') || undefined;
-  const summary = await runDueChecks({ budgetMs: 45_000, monitorId });
-  return NextResponse.json({ ok: true, ...summary });
+  const summary = await runDueChecks({ budgetMs: 40_000, monitorId });
+  // Network Intelligence: mark silent agents offline and alert (behind the feature flag).
+  const agents = isNetworkEnabled() && !monitorId ? await sweepAgents(adminDb()).catch((e) => ({ error: String(e) })) : null;
+  return NextResponse.json({ ok: true, ...summary, agents });
 }
 
 export const GET = handle;
