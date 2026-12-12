@@ -155,8 +155,20 @@ func arpTable() map[string]string {
 			return table
 		}
 	}
-	for _, m := range arpRe.FindAllStringSubmatch(run(5*time.Second, "arp", "-an"), -1) {
-		table[m[1]] = m[2]
+	// macOS/BSD: read the kernel table directly, then fill gaps from `arp -an`
+	// (absolute path first so a minimal PATH can't hide it; generous timeout
+	// because the table is large right after a sweep).
+	for ip, mac := range nativeARP() {
+		table[ip] = mac
+	}
+	arpBin := "arp"
+	if _, err := os.Stat("/usr/sbin/arp"); err == nil {
+		arpBin = "/usr/sbin/arp"
+	}
+	for _, m := range arpRe.FindAllStringSubmatch(run(20*time.Second, arpBin, "-an"), -1) {
+		if _, ok := table[m[1]]; !ok {
+			table[m[1]] = m[2]
+		}
 	}
 	return table
 }

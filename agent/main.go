@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-const version = "0.1.0"
+const version = "0.1.1"
 
 func usage() {
 	fmt.Fprintf(os.Stderr, `pg-agent %s — PulseGuard local network agent
@@ -34,6 +34,7 @@ Commands:
   run                                             run continuously
   once                                            one cycle, then exit
   status                                          show local state
+  check-mac                                       show how many device MAC addresses this computer can see
   pause | resume                                  stop / restart scanning locally
   uninstall                                       remove the key and local state
 `, version)
@@ -61,6 +62,11 @@ func main() {
 		if err == nil {
 			fmt.Println("Removed the agent key and local state. Revoke the agent in the console too if it still shows there.")
 		}
+	case "check-mac":
+		native, all := nativeARP(), arpTable()
+		fmt.Printf("MAC addresses found: %d (direct read: %d)\n", len(all), len(native))
+		gw := defaultGateway()
+		fmt.Printf("router %s → %s\n", gw, map[bool]string{true: all[gw], false: "not found"}[all[gw] != ""])
 	case "version", "--version":
 		fmt.Println(version)
 	default:
