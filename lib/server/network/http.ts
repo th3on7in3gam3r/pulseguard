@@ -14,6 +14,11 @@ const MAX_CONSOLE_BODY_BYTES = 16 * 1024;
 
 function fail(err: unknown) {
   if (err instanceof HttpError) return NextResponse.json({ error: err.message }, { status: err.status });
+  // Misconfigured credentials: say so (the message never contains the secret).
+  if (err instanceof Error && err.message.startsWith('FIREBASE_SERVICE_ACCOUNT')) {
+    console.error('[network] server not configured:', err.message);
+    return NextResponse.json({ error: `Server not configured: ${err.message}` }, { status: 503 });
+  }
   console.error('[network] unhandled error', err);
   return NextResponse.json({ error: 'Internal error' }, { status: 500 });
 }

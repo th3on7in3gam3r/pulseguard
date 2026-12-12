@@ -9,10 +9,32 @@ import firebaseConfig from '../../firebase-applet-config.json';
 let cached: Firestore | null = null;
 
 function readServiceAccount(): Record<string, string> | null {
-  const raw = (process.env.FIREBASE_SERVICE_ACCOUNT || '').trim();
+  return parseServiceAccount(process.env.FIREBASE_SERVICE_ACCOUNT || '');
+}
+
+/**
+ * Accepts the service account as raw JSON or base64 JSON, tolerating common
+ * paste mistakes (surrounding quotes, a leading `FIREBASE_SERVICE_ACCOUNT=`,
+ * whitespace/newlines inside base64). Throws a clear error otherwise — never
+ * echoing the value itself.
+ */
+export function parseServiceAccount(input: string): Record<string, string> | null {
+  let raw = input.trim();
   if (!raw) return null;
-  const json = raw.startsWith('{') ? raw : Buffer.from(raw, 'base64').toString('utf8');
-  const parsed = JSON.parse(json) as Record<string, string>;
+  raw = raw.replace(/^FIREBASE_SERVICE_ACCOUNT\s*=\s*/, '').trim();
+  if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) raw = raw.slice(1, -1).trim();
+  const json = raw.startsWith('{') ? raw : Buffer.from(raw.replace(/\s+/g, ''), 'base64').toString('utf8').trim();
+  let parsed: Record<string, string>;
+  try {
+    parsed = JSON.parse(json) as Record<string, string>;
+  } catch {
+    throw new Error(
+      'FIREBASE_SERVICE_ACCOUNT is not valid: paste the service-account JSON file contents, or that JSON base64-encoded (one line, no quotes or variable name).'
+    );
+  }
+  if (!parsed || typeof parsed !== 'object' || !parsed.private_key || !parsed.client_email) {
+    throw new Error('FIREBASE_SERVICE_ACCOUNT is missing private_key/client_email — use the full service-account JSON key file.');
+  }
   if (parsed.private_key) parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
   return parsed;
 }
