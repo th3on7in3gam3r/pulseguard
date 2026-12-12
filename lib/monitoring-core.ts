@@ -248,3 +248,115 @@ export function getActiveMaintenanceForMonitor(
     ) ?? null
   );
 }
+
+// ---------------------------------------------------------------------------
+// Alert control: mute, maintenance, delayed down alerts, severity
+// ---------------------------------------------------------------------------
+
+/** "Muted until I unmute" is stored as a far-future timestamp (2100-01-01). */
+export const MUTE_FOREVER_MS = 4_102_444_800_000;
+export const MAX_ALERT_DELAY_SEC = 3600;
+export const ALERT_DELAY_OPTIONS_SEC = [0, 60, 120, 300, 600, 900, 1800] as const;
+export const MUTE_OPTIONS: ReadonlyArray<{ label: string; ms: number | 'forever' }> = [
+  { label: '1 hour', ms: 60 * 60_000 },
+  { label: '8 hours', ms: 8 * 60 * 60_000 },
+  { label: '24 hours', ms: 24 * 60 * 60_000 },
+  { label: '1 week', ms: 7 * 24 * 60 * 60_000 },
+  { label: 'Until I unmute', ms: 'forever' },
+];
+
+export type AlertSeverity = 'critical' | 'warning' | 'info';
+export const EVENT_SEVERITY: Record<'down' | 'degraded' | 'ssl_expiry' | 'recovery' | 'test', AlertSeverity> = {
+  down: 'critical',
+  ssl_expiry: 'warning',
+  degraded: 'warning',
+  recovery: 'info',
+  test: 'info',
+};
+
+export const ALERT_PENDING_PREFIX = 'Alert pending';
+
+export function isMonitorMuted(mutedUntilMs: number | undefined, nowMs: number): boolean {
+  return (mutedUntilMs ?? 0) > nowMs;
+}
+
+function fmtUtc(ms: number) {
+  return `${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+}
+
+export function describeMute(mutedUntilMs: number): string {
+  return mutedUntilMs >= MUTE_FOREVER_MS ? 'Muted (until unmuted)' : `Muted until ${fmtUtc(mutedUntilMs)}`;
+}
+
+export function formatDelay(sec: number): string {
+  if (sec <= 0) return 'immediately';
+  return sec % 60 === 0 ? `${sec / 60} min` : `${sec}s`;
+}
+
+/** Why alerts for this monitor are held right now, or null if they may be sent. */
+export function alertSuppression(params: {
+  nowMs: number;
+  mutedUntilMs?: number;
+  maintenance?: { title: string; suppressAlerts: boolean } | null;
+}): string | null {
+  if (params.maintenance?.suppressAlerts) return `Alerts paused (${params.maintenance.title || 'Maintenance'})`;
+  if (isMonitorMuted(params.mutedUntilMs, params.nowMs)) return describeMute(params.mutedUntilMs!);
+  return null;
+}
+
+export function pendingAlertSummary(delaySec: number): string {
+  return `${ALERT_PENDING_PREFIX}: sends if still down after ${formatDelay(delaySec)}`;
+}
+
+export function isAlertPending(summary: string | undefined): boolean {
+  return String(summary ?? '').startsWith(ALERT_PENDING_PREFIX);
+}
+
+/** A recovery alert is only worth sending if someone was told about the outage. */
+export function downAlertWasSent(summary: string | undefined): boolean {
+  const s = String(summary ?? '');
+  return !(isAlertPending(s) || s.startsWith('Alerts paused') || s.startsWith('Muted') || s.startsWith('No active channels') || s === '');
+}
+
+export function isAlertDelayElapsed(startedAtMs: number, nowMs: number, delaySec: number): boolean {
+  return nowMs - startedAtMs >= Math.max(0, delaySec) * 1000;
+}
+
+export type DownAlertDecision =
+  | { action: 'send' }
+  | { action: 'hold'; summary: string }
+  | { action: 'none' };
+
+/**
+ * What to do about the DOWN alert on this probe round.
+ *  - New incident: send now, hold as pending (delay), or record why it was suppressed.
+ *  - Ongoing incident still pending: send once the delay has elapsed and nothing suppresses it.
+ */
+export function decideDownAlert(params: {
+  isNewIncident: boolean;
+  currentSummary?: string;
+  startedAtMs: number;
+  nowMs: number;
+  alertDelaySec: number;
+  suppression: string | null;
+}): DownAlertDecision {
+  const delay = Math.min(Math.max(0, params.alertDelaySec || 0), MAX_ALERT_DELAY_SEC);
+  if (params.isNewIncident) {
+    if (params.suppression) return { action: 'hold', summary: params.suppression };
+    if (delay > 0 && !isAlertDelayElapsed(params.startedAtMs, params.nowMs, delay)) {
+      return { action: 'hold', summary: pendingAlertSummary(delay) };
+    }
+    return { action: 'send' };
+  }
+  const s = params.currentSummary ?? '';
+  const heldBefore = isAlertPending(s) || s.startsWith('Alerts paused') || s.startsWith('Muted');
+  if (!heldBefore) return { action: 'none' };
+  if (params.suppression) return { action: 'none' };
+  if (isAlertDelayElapsed(params.startedAtMs, params.nowMs, delay)) return { action: 'send' };
+  return { action: 'none' };
+}
+
+export function describeRecoveryWithoutAlert(summary: string, durationSec: number): string {
+  if (isAlertPending(summary)) return `Recovered after ${durationSec}s, within alert delay — no alerts sent`;
+  return `${summary} · recovered after ${durationSec}s`.slice(0, 300);
+}

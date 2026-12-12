@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { useFirebaseAuth } from '@/components/FirebaseProvider';
-import { LandingView } from '@/components/LandingView';
+import { SignInView } from '@/components/SignInView';
 import { DashboardApp } from '@/components/DashboardApp';
 
 export default function HomePage() {
@@ -20,7 +20,7 @@ export default function HomePage() {
   }
 
   if (!user) {
-    return <LandingView />;
+    return <SignInView />;
   }
 
   return <DashboardApp />;

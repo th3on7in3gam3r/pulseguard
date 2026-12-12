@@ -11,7 +11,7 @@ import {
   type Monitor,
   type RegionCode,
 } from '@/lib/types';
-import { ensureMinRegions } from '@/lib/monitoring-core';
+import { ALERT_DELAY_OPTIONS_SEC, ensureMinRegions, formatDelay } from '@/lib/monitoring-core';
 
 interface MonitorModalProps {
   initialMonitor: Monitor | null;
@@ -26,6 +26,7 @@ interface MonitorModalProps {
     sslWarnDays: number;
     keywordMode: KeywordValidationMode;
     keywordRule: string;
+    alertDelaySec: number;
   }) => Promise<void>;
 }
 
@@ -43,6 +44,7 @@ export function MonitorModal({ initialMonitor, onClose, onSave }: MonitorModalPr
     initialMonitor?.keywordMode ?? 'none'
   );
   const [keywordRule, setKeywordRule] = useState(initialMonitor?.keywordRule ?? '');
+  const [alertDelaySec, setAlertDelaySec] = useState(initialMonitor?.alertDelaySec ?? 0);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -84,6 +86,7 @@ export function MonitorModal({ initialMonitor, onClose, onSave }: MonitorModalPr
         sslWarnDays,
         keywordMode,
         keywordRule: keywordMode === 'none' ? '' : keywordRule.trim(),
+        alertDelaySec,
       });
       onClose();
     } catch (err) {
@@ -294,6 +297,27 @@ export function MonitorModal({ initialMonitor, onClose, onSave }: MonitorModalPr
                 </p>
               </div>
             )}
+          </div>
+
+          <div>
+            <label htmlFor="mon-alert-delay" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+              Send the DOWN alert
+            </label>
+            <select
+              id="mon-alert-delay"
+              value={alertDelaySec}
+              onChange={(e) => setAlertDelaySec(Number(e.target.value))}
+              className="w-full px-3 py-2 text-base sm:text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-slate-200"
+            >
+              {ALERT_DELAY_OPTIONS_SEC.map((sec) => (
+                <option key={sec} value={sec}>
+                  {sec === 0 ? 'Immediately when downtime is confirmed' : `Only if still down after ${formatDelay(sec)}`}
+                </option>
+              ))}
+            </select>
+            <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+              Short blips that recover within the delay are logged in History but send no alerts at all. Mute or maintenance windows can silence alerts entirely.
+            </p>
           </div>
 
           <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 p-3 text-xs text-slate-600 dark:text-slate-300">

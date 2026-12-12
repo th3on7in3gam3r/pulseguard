@@ -194,6 +194,38 @@ export function IntegrationsPanel({
     }
   }
 
+  const [testingAll, setTestingAll] = useState(false);
+  const [testAllResult, setTestAllResult] = useState<string | null>(null);
+  async function handleTestAll() {
+    const targets = integrations.filter((i) => i.enabled);
+    if (!targets.length) {
+      setTestAllResult('No enabled channels yet — add one below, then test.');
+      return;
+    }
+    setTestingAll(true);
+    setTestAllResult(null);
+    try {
+      const sampleMonitor = monitors[0];
+      const summary = await dispatchChannelAlerts({
+        ownerId,
+        event: 'test',
+        monitorId: sampleMonitor ? sampleMonitor.id : 'test',
+        monitorName: sampleMonitor ? sampleMonitor.name : 'PulseGuard Test Probe',
+        monitorUrl: sampleMonitor ? sampleMonitor.url : 'https://example.com',
+        httpCode: 200,
+        latencyMs: 118,
+        cause: 'Test alert from PulseGuard — if you can read this, this channel works.',
+        incidentId: '',
+        integrations: targets,
+      });
+      setTestAllResult(`Test sent to ${targets.length} channel${targets.length === 1 ? '' : 's'}: ${summary}`);
+    } catch (err) {
+      setTestAllResult(err instanceof Error ? err.message : 'Failed to send test alerts');
+    } finally {
+      setTestingAll(false);
+    }
+  }
+
   function renderChannelIcon(type: IntegrationType) {
     switch (type) {
       case 'sms':
@@ -209,6 +241,49 @@ export function IntegrationsPanel({
 
   return (
     <div className="space-y-6">
+      {/* Quick test + severity legend */}
+      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:justify-between">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Test your alerts</h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Sends one clearly-labelled test message to every enabled channel. Results appear in History.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleTestAll}
+            disabled={testingAll}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm sm:text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 disabled:opacity-60 shrink-0"
+          >
+            <BellRing className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+            {testingAll ? 'Sending…' : `Test all channels (${integrations.filter((i) => i.enabled).length})`}
+          </button>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+          <div className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50/60 dark:bg-red-950/20 p-3">
+            <div className="font-semibold text-red-800 dark:text-red-300">Critical</div>
+            <div className="text-slate-600 dark:text-slate-400">Down — confirmed by 3+ regions. Subscribe SMS / PagerDuty.</div>
+          </div>
+          <div className="rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/60 dark:bg-amber-950/20 p-3">
+            <div className="font-semibold text-amber-800 dark:text-amber-300">Warning</div>
+            <div className="text-slate-600 dark:text-slate-400">SSL expiring (30/15/7 days) and degraded (slow or 1–2 regions failing). Slack / webhook is usually enough.</div>
+          </div>
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/40 p-3">
+            <div className="font-semibold text-slate-800 dark:text-slate-200">Info</div>
+            <div className="text-slate-600 dark:text-slate-400">Recovery — only sent if you were alerted about the outage.</div>
+          </div>
+        </div>
+        {testAllResult && (
+          <p role="status" className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+            {testAllResult}
+          </p>
+        )}
+        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          Choose which severities each channel receives with its event checkboxes below. Per monitor you can also delay DOWN alerts (Edit) or mute alerts (⋯ menu).
+        </p>
+      </section>
+
       {/* Add Integration Form */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
         <div className="flex flex-wrap items-center justify-between gap-4 mb-5">

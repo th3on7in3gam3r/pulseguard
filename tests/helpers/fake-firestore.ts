@@ -53,16 +53,16 @@ export class Ref {
 }
 
 class Query {
-  private filters: Array<[string, any]> = [];
+  private filters: Array<[string, '==' | '<', any]> = [];
   private order: [string, 'asc' | 'desc'] | null = null;
   private max = Infinity;
   constructor(private store: Map<string, Data>, private colPath: string) {}
   doc(id: string) {
     return new Ref(this.store, `${this.colPath}/${id}`);
   }
-  where(f: string, _op: '==', v: any) {
+  where(f: string, op: '==' | '<', v: any) {
     const q = this.clone();
-    q.filters.push([f, v]);
+    q.filters.push([f, op, v]);
     return q;
   }
   orderBy(f: string, dir: 'asc' | 'desc' = 'asc') {
@@ -86,7 +86,7 @@ class Query {
     const depth = this.colPath.split('/').length + 1;
     let docs = [...this.store.entries()]
       .filter(([p]) => p.startsWith(`${this.colPath}/`) && p.split('/').length === depth)
-      .filter(([, d]) => this.filters.every(([f, v]) => d[f] === v))
+      .filter(([, d]) => this.filters.every(([f, op, v]) => (op === '<' ? d[f] < v : d[f] === v)))
       .map(([p, d]) => new Snap(new Ref(this.store, p), d));
     if (this.order) {
       const [f, dir] = this.order;
@@ -115,6 +115,7 @@ export class FakeFirestore {
     return {
       set: (r: Ref, d: Data) => void ops.push(() => r.set(d)),
       update: (r: Ref, d: Data) => void ops.push(() => r.update(d).catch(() => undefined)),
+      delete: (r: Ref) => void ops.push(() => r.delete()),
       commit: async () => {
         for (const op of ops) await op();
       },

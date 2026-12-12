@@ -156,6 +156,10 @@ export interface Monitor {
   sslLastAlertMilestone: SslAlertMilestone;
   keywordMode: KeywordValidationMode;
   keywordRule: string;
+  /** Alerts are held until this time (ms). 0 = not muted. */
+  mutedUntilMs: number;
+  /** Only send the DOWN alert once the outage has lasted this long. 0 = immediately. */
+  alertDelaySec: number;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

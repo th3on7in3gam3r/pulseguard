@@ -179,3 +179,109 @@ test('daily SSL sweep: scans when 24h old, alerts at <=30 days once, never twice
   await runDailySslSweep({ budgetMs: 30_000, force: true });
   assert.equal(sslAlerts().length, before, 'same milestone never re-alerts');
 });
+
+// ---------------------------------------------------------------------------
+// Alert control, heartbeat, retention, allowlist
+// ---------------------------------------------------------------------------
+
+const alerts = (event: string) => db.docs('alert_logs/').filter((a) => a.event === event).length;
+const incidentOf = () => db.store.get(`incidents/${monitor().activeIncidentId}`)!;
+
+test('scheduler writes a heartbeat the dashboard can read', async () => {
+  age();
+  await runDueChecks({ budgetMs: 30_000 });
+  const hb = db.store.get('system/scheduler')!;
+  assert.ok(Date.now() - hb.lastTickAtMs < 60_000);
+  assert.equal(hb.lastTickRan, 1);
+  assert.equal(hb.lastTickErrors, 0);
+});
+
+test('muted monitor: outage is recorded but no DOWN alert; after unmute the still-ongoing outage alerts once', async () => {
+  const downBefore = alerts('down');
+  age({ url: DOWN_URL, mutedUntilMs: Date.now() + 3_600_000 });
+  await runDueChecks({ budgetMs: 30_000 });
+  assert.equal(monitor().status, 'down');
+  assert.match(incidentOf().notificationsSummary, /^Muted until/);
+  assert.equal(alerts('down'), downBefore);
+
+  age({ mutedUntilMs: 0 });
+  await runDueChecks({ budgetMs: 30_000 });
+  assert.equal(alerts('down'), downBefore + 1, 'alert released after unmute');
+  assert.match(incidentOf().notificationsSummary, /SMS \(simulated\)/);
+
+  const recBefore = alerts('recovery');
+  age({ url: UP_URL });
+  await runDueChecks({ budgetMs: 30_000 });
+  assert.equal(monitor().status, 'up');
+  assert.equal(alerts('recovery'), recBefore + 1);
+});
+
+test('alert delay: held while short, sent once the outage outlasts the delay', async () => {
+  const downBefore = alerts('down');
+  age({ url: DOWN_URL, alertDelaySec: 300 });
+  await runDueChecks({ budgetMs: 30_000 });
+  assert.match(incidentOf().notificationsSummary, /^Alert pending: sends if still down after 5 min/);
+  assert.equal(alerts('down'), downBefore);
+
+  age();
+  await runDueChecks({ budgetMs: 30_000 });
+  assert.equal(alerts('down'), downBefore, 'still inside the 5-minute delay');
+
+  // Pretend the outage started 6 minutes ago.
+  const incPath = `incidents/${monitor().activeIncidentId}`;
+  db.store.set(incPath, { ...db.store.get(incPath)!, startedAtMs: Date.now() - 6 * 60_000 });
+  age();
+  await runDueChecks({ budgetMs: 30_000 });
+  assert.equal(alerts('down'), downBefore + 1);
+
+  age({ url: UP_URL });
+  await runDueChecks({ budgetMs: 30_000 });
+  assert.equal(monitor().status, 'up');
+});
+
+test('alert delay: a blip that recovers inside the delay sends nothing at all', async () => {
+  const downBefore = alerts('down');
+  const recBefore = alerts('recovery');
+  age({ url: DOWN_URL, alertDelaySec: 300 });
+  await runDueChecks({ budgetMs: 30_000 });
+  const incId = monitor().activeIncidentId;
+  age({ url: UP_URL });
+  await runDueChecks({ budgetMs: 30_000 });
+  const inc = db.store.get(`incidents/${incId}`)!;
+  assert.equal(inc.status, 'resolved');
+  assert.match(inc.notificationsSummary, /within alert delay — no alerts sent/);
+  assert.equal(alerts('down'), downBefore);
+  assert.equal(alerts('recovery'), recBefore);
+  assertShape(monitor(), [...MONITOR_KEYS, 'mutedUntilMs', 'alertDelaySec'], [...MONITOR_INTS, 'mutedUntilMs', 'alertDelaySec']);
+  db.store.set(monitorPath, { ...monitor(), alertDelaySec: 0 });
+});
+
+test('daily sweep deletes checks older than 30 days and keeps recent ones', async () => {
+  const old = Date.now() - 40 * 86_400_000;
+  for (let i = 0; i < 5; i++) {
+    db.store.set(`monitors/mon_test1/checks/chk_old_${i}`, { ownerId: 'owner1', monitorId: 'mon_test1', status: 'up', checkedAtMs: old + i });
+  }
+  const recentBefore = db.docs('monitors/mon_test1/checks/').filter((c) => c.checkedAtMs > old + 10).length;
+  const r = await runDailySslSweep({ budgetMs: 30_000, force: true });
+  assert.equal(r.pruned, 5);
+  const left = db.docs('monitors/mon_test1/checks/');
+  assert.equal(left.filter((c) => c.checkedAtMs <= old + 10).length, 0);
+  assert.equal(left.length, recentBefore);
+  assert.equal(db.store.get('system/scheduler')!.lastPrunedChecks, 5);
+});
+
+test('ALLOWED_EMAILS: the scheduler skips monitors of accounts not on the list', async () => {
+  db.store.set('users/owner1', { uid: 'owner1', email: 'me@example.com' });
+  process.env.ALLOWED_EMAILS = 'someone-else@example.com';
+  try {
+    age();
+    const r = await runDueChecks({ budgetMs: 30_000 });
+    assert.equal(r.ran, 0);
+    assert.match(r.results[0].detail, /ALLOWED_EMAILS/);
+    process.env.ALLOWED_EMAILS = 'ME@example.com';
+    const r2 = await runDueChecks({ budgetMs: 30_000 });
+    assert.equal(r2.ran, 1);
+  } finally {
+    delete process.env.ALLOWED_EMAILS;
+  }
+});

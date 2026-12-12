@@ -8,8 +8,13 @@ import { FieldValue, type DocumentReference, type Firestore } from 'firebase-adm
 import { adminDb } from '@/lib/server/firebase-admin';
 import { runProbeRound } from '@/lib/server/probe-network';
 import { deliverToChannels } from '@/lib/server/alert-delivery';
+import { allowedEmails, isEmailAllowed } from '@/lib/server/allowlist';
 import { inspectSslCertificate, type SslInspectionResult } from '@/lib/ssl-check';
 import {
+  alertSuppression,
+  decideDownAlert,
+  describeRecoveryWithoutAlert,
+  downAlertWasSent,
   decideSslAlert,
   describeSslAlert,
   ensureMinRegions,
@@ -31,6 +36,9 @@ import {
 } from '@/lib/types';
 
 const LOCK_TTL_MS = 90_000;
+/** Checks older than this are deleted by the daily sweep (keeps Firestore small and fast). */
+export const CHECK_RETENTION_DAYS = 30;
+const PRUNE_BATCH = 400;
 const DEFAULT_CONCURRENCY = 6;
 /** A once-a-day cron can fire slightly early; treat certs scanned 23h+ ago as due. */
 const SSL_SWEEP_GRACE_MS = 60 * 60 * 1000;
@@ -85,6 +93,8 @@ function toMonitor(id: string, raw: Partial<Monitor>): Monitor {
     sslLastAlertMilestone: raw.sslLastAlertMilestone ?? 0,
     keywordMode: raw.keywordMode ?? 'none',
     keywordRule: raw.keywordRule ?? '',
+    mutedUntilMs: typeof raw.mutedUntilMs === 'number' ? raw.mutedUntilMs : 0,
+    alertDelaySec: typeof raw.alertDelaySec === 'number' ? raw.alertDelaySec : 0,
   };
 }
 
@@ -102,6 +112,8 @@ export function isUptimeCheckDue(m: Monitor, nowMs: number): boolean {
 interface OwnerContext {
   integrations: Integration[];
   maintenance: MaintenanceWindow[];
+  /** False when ALLOWED_EMAILS is set and this owner is not on it. */
+  allowed: boolean;
 }
 
 class OwnerCache {
@@ -111,11 +123,13 @@ class OwnerCache {
     let p = this.map.get(ownerId);
     if (!p) {
       p = (async () => {
-        const [intSnap, mntSnap] = await Promise.all([
+        const [intSnap, mntSnap, userSnap] = await Promise.all([
           this.db.collection('integrations').where('ownerId', '==', ownerId).limit(50).get(),
           this.db.collection('maintenance_windows').where('ownerId', '==', ownerId).limit(100).get(),
+          allowedEmails().length ? this.db.collection('users').doc(ownerId).get() : Promise.resolve(null),
         ]);
         return {
+          allowed: !userSnap || isEmailAllowed(userSnap.exists ? String(userSnap.get('email') || '') : ''),
           integrations: intSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Integration, 'id'>) })),
           maintenance: mntSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<MaintenanceWindow, 'id'>) })),
         };
@@ -398,7 +412,8 @@ async function checkOneMonitor(
       return { monitorId: ref.id, status: 'skipped', detail: 'not due' };
     }
 
-    const { integrations, maintenance } = await owners.get(monitor.ownerId);
+    const { integrations, maintenance, allowed } = await owners.get(monitor.ownerId);
+    if (!allowed) return { monitorId: ref.id, status: 'skipped', detail: 'owner not in ALLOWED_EMAILS' };
     const regions: RegionCode[] = monitor.regions;
     const wantSsl = monitor.url.toLowerCase().startsWith('https://') && (opts.forceSsl || isSslCheckDue(monitor.sslLastCheckedAtMs, nowMs));
 
@@ -437,27 +452,33 @@ async function checkOneMonitor(
     const uptime = Number(((pool.filter((s) => s !== 'down').length / pool.length) * 100).toFixed(2));
 
     const activeMaintenance = getActiveMaintenanceForMonitor(monitor.id, maintenance, checkedAtMs);
-    const alertsPaused = Boolean(activeMaintenance?.suppressAlerts);
+    const maintenancePaused = Boolean(activeMaintenance?.suppressAlerts);
+    const suppression = alertSuppression({
+      nowMs: checkedAtMs,
+      mutedUntilMs: monitor.mutedUntilMs,
+      maintenance: activeMaintenance,
+    });
+    const alertsPaused = suppression !== null;
     const pausedMsg = `Scheduled maintenance in progress (${activeMaintenance?.title}). Monitoring alerts paused.`;
 
     let nextIncidentId = monitor.activeIncidentId;
     let publicMessage = activeMaintenance ? `Scheduled maintenance in progress: ${activeMaintenance.title}.` : '';
+    const sendDown = (incId: string, cause: string) =>
+      dispatchAlerts(db, { monitor, event: 'down', httpCode: v.httpCode, latencyMs: v.latencyMs, cause, incidentId: incId, integrations });
 
     if (v.status === 'down' && !monitor.activeIncidentId) {
       // UP/DEGRADED -> DOWN (quorum confirmed)
       const incId = genId('inc');
       const cause = (v.error || `HTTP ${v.httpCode} failure`).slice(0, 500);
-      const summary = alertsPaused
-        ? `Alerts paused (${activeMaintenance?.title || 'Maintenance'})`
-        : await dispatchAlerts(db, {
-            monitor,
-            event: 'down',
-            httpCode: v.httpCode,
-            latencyMs: v.latencyMs,
-            cause,
-            incidentId: incId,
-            integrations,
-          });
+      const decision = decideDownAlert({
+        isNewIncident: true,
+        startedAtMs: checkedAtMs,
+        nowMs: checkedAtMs,
+        alertDelaySec: monitor.alertDelaySec,
+        suppression,
+      });
+      const summary =
+        decision.action === 'send' ? await sendDown(incId, cause) : decision.action === 'hold' ? decision.summary : '';
       await db.collection('incidents').doc(incId).set({
         ownerId: monitor.ownerId,
         monitorId: monitor.id,
@@ -476,20 +497,33 @@ async function checkOneMonitor(
         updatedAt: FieldValue.serverTimestamp(),
       });
       nextIncidentId = incId;
-      publicMessage = alertsPaused ? pausedMsg : `Outage detected (${cause}). Auto-pinging every 30s until recovery.`;
+      publicMessage = maintenancePaused ? pausedMsg : `Outage detected (${cause}). Auto-pinging every 30s until recovery.`;
     } else if (v.status === 'down' && monitor.activeIncidentId) {
-      // Ongoing outage
+      // Ongoing outage: count the retry, release a delayed/held alert once due
       const incRef = db.collection('incidents').doc(monitor.activeIncidentId);
       const inc = await incRef.get();
       if (inc.exists && inc.get('status') === 'down') {
+        let summary = String(inc.get('notificationsSummary') || '');
+        const decision = decideDownAlert({
+          isNewIncident: false,
+          currentSummary: summary,
+          startedAtMs: int(inc.get('startedAtMs'), checkedAtMs),
+          nowMs: checkedAtMs,
+          alertDelaySec: monitor.alertDelaySec,
+          suppression,
+        });
+        if (decision.action === 'send') {
+          summary = (await sendDown(incRef.id, (v.error || String(inc.get('cause'))).slice(0, 500))) || summary;
+        }
         await incRef.update({
           retryCount: int(inc.get('retryCount'), 1) + 1,
           cause: (v.error || String(inc.get('cause'))).slice(0, 500),
           httpCode: int(v.httpCode),
+          notificationsSummary: summary.slice(0, 300),
           updatedAt: FieldValue.serverTimestamp(),
         });
       }
-      publicMessage = alertsPaused ? pausedMsg : `Outage ongoing (${v.error || 'Unreachable'}). Auto-pinging every 30s.`;
+      publicMessage = maintenancePaused ? pausedMsg : `Outage ongoing (${v.error || 'Unreachable'}). Auto-pinging every 30s.`;
     } else if (v.status !== 'down' && monitor.activeIncidentId) {
       // DOWN -> UP/DEGRADED (recovery)
       const incId = monitor.activeIncidentId;
@@ -499,24 +533,30 @@ async function checkOneMonitor(
         const startedAtMs = int(inc.get('startedAtMs'), checkedAtMs);
         const resolvedAtMs = Math.max(checkedAtMs, startedAtMs);
         const durationSec = Math.max(1, Math.round((resolvedAtMs - startedAtMs) / 1000));
-        const recovery = alertsPaused
-          ? 'Recovery during maintenance (alerts paused)'
-          : await dispatchAlerts(db, {
-              monitor,
-              event: 'recovery',
-              httpCode: v.httpCode,
-              latencyMs: v.latencyMs,
-              cause: `Recovered in ${durationSec}s (HTTP ${v.httpCode})`,
-              incidentId: incId,
-              integrations,
-            });
         const existing = String(inc.get('notificationsSummary') || '');
+        let combined: string;
+        if (!downAlertWasSent(existing)) {
+          combined = describeRecoveryWithoutAlert(existing, durationSec);
+        } else if (alertsPaused) {
+          combined = `${existing} | Recovery: ${suppression}`;
+        } else {
+          const recovery = await dispatchAlerts(db, {
+            monitor,
+            event: 'recovery',
+            httpCode: v.httpCode,
+            latencyMs: v.latencyMs,
+            cause: `Recovered in ${durationSec}s (HTTP ${v.httpCode})`,
+            incidentId: incId,
+            integrations,
+          });
+          combined = `${existing} | Recovery: ${recovery}`;
+        }
         await incRef.update({
           status: 'resolved',
           resolvedAtMs,
           durationSec,
           retryCount: int(inc.get('retryCount'), 1) + 1,
-          notificationsSummary: `${existing}${existing ? ' | Recovery: ' : 'Recovery: '}${recovery}`.slice(0, 300),
+          notificationsSummary: combined.slice(0, 300),
           updatedAt: FieldValue.serverTimestamp(),
         });
       }
@@ -588,6 +628,36 @@ async function checkOneMonitor(
   }
 }
 
+/** Admin-only doc the dashboard reads (via /api/system/status) to prove the scheduler is alive. */
+async function writeHeartbeat(db: Firestore, fields: Record<string, unknown>) {
+  try {
+    await db.collection('system').doc('scheduler').set(fields, { merge: true });
+  } catch (err) {
+    console.error('[runner] heartbeat write failed', err);
+  }
+}
+
+/** Optional dead-man's switch (e.g. healthchecks.io): you get alerted if PulseGuard itself stops. */
+async function pingDeadMansSwitch(url: string | undefined, failed: boolean) {
+  const target = (url || '').trim();
+  if (!/^https:\/\//.test(target)) return;
+  try {
+    await fetch(failed ? `${target.replace(/\/+$/, '')}/fail` : target, { method: 'GET', cache: 'no-store', signal: AbortSignal.timeout(5000) });
+  } catch {
+    // best effort
+  }
+}
+
+async function pruneOldChecks(db: Firestore, ref: DocumentReference, nowMs: number): Promise<number> {
+  const cutoff = nowMs - CHECK_RETENTION_DAYS * 86_400_000;
+  const old = await ref.collection('checks').where('checkedAtMs', '<', cutoff).orderBy('checkedAtMs', 'asc').limit(PRUNE_BATCH).get();
+  if (old.empty) return 0;
+  const batch = db.batch();
+  old.docs.forEach((d) => batch.delete(d.ref));
+  await batch.commit();
+  return old.size;
+}
+
 async function runPool<T>(items: T[], concurrency: number, deadlineMs: number, fn: (t: T) => Promise<void>) {
   let i = 0;
   const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
@@ -637,6 +707,18 @@ export async function runDueChecks(opts: { budgetMs?: number; monitorId?: string
   });
 
   await Promise.all([...touchedOwners].map((o) => syncScrapeFeeds(db, o)));
+  const errors = results.filter((r) => r.status === 'skipped' && r.detail !== 'not due' && r.detail !== 'locked by another worker' && r.detail !== 'owner not in ALLOWED_EMAILS' && r.detail !== 'deleted').length;
+  if (!opts.monitorId) {
+    await writeHeartbeat(db, {
+      lastTickAtMs: start,
+      lastTickDurationMs: Date.now() - start,
+      lastTickDue: refs.length,
+      lastTickRan: results.filter((r) => r.status !== 'skipped').length,
+      lastTickErrors: errors,
+      lastTickDown: results.filter((r) => r.status === 'down').length,
+    });
+    await pingDeadMansSwitch(process.env.HEARTBEAT_URL, errors > 0 && errors === refs.length);
+  }
   return {
     due: refs.length,
     ran: results.filter((r) => r.status !== 'skipped').length,
@@ -669,9 +751,15 @@ export async function runDailySslSweep(opts: { budgetMs?: number; force?: boolea
   await runPool(due, DEFAULT_CONCURRENCY, deadline, async ({ ref, m }) => {
     try {
       const scannedAtMs = Date.now();
+      const { integrations, maintenance, allowed } = await owners.get(m.ownerId);
+      if (!allowed) return;
       const ssl = await inspectSslCertificate(m.url, m.sslWarnDays);
-      const { integrations, maintenance } = await owners.get(m.ownerId);
-      const alertsPaused = Boolean(getActiveMaintenanceForMonitor(m.id, maintenance, scannedAtMs)?.suppressAlerts);
+      const alertsPaused =
+        alertSuppression({
+          nowMs: scannedAtMs,
+          mutedUntilMs: m.mutedUntilMs,
+          maintenance: getActiveMaintenanceForMonitor(m.id, maintenance, scannedAtMs),
+        }) !== null;
       const { fields, alerted } = await applySslScan(db, m, ssl, scannedAtMs, {
         integrations,
         alertsPaused,
@@ -692,5 +780,22 @@ export async function runDailySslSweep(opts: { budgetMs?: number; force?: boolea
   });
 
   await Promise.all([...touchedOwners].map((o) => syncScrapeFeeds(db, o)));
-  return { due: due.length, scanned: results.length, alertsSent: results.filter((r) => r.alerted).length, ms: Date.now() - start, results };
+
+  // Retention: delete checks older than CHECK_RETENTION_DAYS (a batch per monitor per day).
+  let pruned = 0;
+  await runPool(snap.docs, DEFAULT_CONCURRENCY, deadline, async (d) => {
+    try {
+      pruned += await pruneOldChecks(db, d.ref, start);
+    } catch (err) {
+      console.error('[runner] prune failed', d.id, err);
+    }
+  });
+
+  await writeHeartbeat(db, {
+    lastSslSweepAtMs: start,
+    lastSslScanned: results.length,
+    lastSslAlerts: results.filter((r) => r.alerted).length,
+    lastPrunedChecks: pruned,
+  });
+  return { pruned, due: due.length, scanned: results.length, alertsSent: results.filter((r) => r.alerted).length, ms: Date.now() - start, results };
 }

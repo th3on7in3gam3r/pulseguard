@@ -11,6 +11,9 @@ import {
   query,
   where,
   limit,
+  limitToLast,
+  orderBy,
+  documentId,
   serverTimestamp,
 } from 'firebase/firestore';
 import { db, auth, handleFirestoreError, OperationType } from '@/lib/firebase';
@@ -36,6 +39,11 @@ import {
   type SslStatus,
 } from '@/lib/types';
 import {
+  MAX_ALERT_DELAY_SEC,
+  alertSuppression,
+  decideDownAlert,
+  describeRecoveryWithoutAlert,
+  downAlertWasSent,
   decideSslAlert,
   getActiveMaintenanceForMonitor,
   isWindowActiveAt,
@@ -95,6 +103,8 @@ export function normalizeMonitor(id: string, raw: Partial<Monitor>): Monitor {
     sslLastAlertMilestone: raw.sslLastAlertMilestone ?? 0,
     keywordMode: raw.keywordMode ?? 'none',
     keywordRule: raw.keywordRule ?? '',
+    mutedUntilMs: typeof raw.mutedUntilMs === 'number' ? raw.mutedUntilMs : 0,
+    alertDelaySec: typeof raw.alertDelaySec === 'number' ? raw.alertDelaySec : 0,
   };
 }
 
@@ -130,6 +140,7 @@ export async function createMonitor(params: {
   sslWarnDays: number;
   keywordMode?: KeywordValidationMode;
   keywordRule?: string;
+  alertDelaySec?: number;
 }): Promise<Monitor> {
   const monitorId = generateId('mon');
   const nowMs = Date.now();
@@ -180,6 +191,9 @@ export async function createMonitor(params: {
     sslLastAlertMilestone: 0 as SslAlertMilestone,
     keywordMode,
     keywordRule,
+    // Optional fields are only written when used, so creating monitors keeps working
+    // even before the updated firestore.rules are deployed.
+    ...(clampDelay(params.alertDelaySec) > 0 ? { alertDelaySec: clampDelay(params.alertDelaySec) } : {}),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -210,7 +224,7 @@ export async function createMonitor(params: {
     handleFirestoreError(err, OperationType.CREATE, `public_status/${monitorId}`);
   }
 
-  const createdMonitor: Monitor = { id: monitorId, ...monitorDoc };
+  const createdMonitor: Monitor = { id: monitorId, mutedUntilMs: 0, alertDelaySec: 0, ...monitorDoc };
   void syncScrapeFeedsForOwner(params.ownerId);
   return createdMonitor;
 }
@@ -227,6 +241,7 @@ export async function updateMonitorSettings(
     sslWarnDays: number;
     keywordMode?: KeywordValidationMode;
     keywordRule?: string;
+    alertDelaySec?: number;
     status?: MonitorStatus;
   }
 ) {
@@ -259,6 +274,9 @@ export async function updateMonitorSettings(
       sslWarnDays,
       keywordMode,
       keywordRule,
+      ...(clampDelay(updates.alertDelaySec ?? monitor.alertDelaySec) !== (monitor.alertDelaySec ?? 0)
+        ? { alertDelaySec: clampDelay(updates.alertDelaySec ?? monitor.alertDelaySec) }
+        : {}),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
@@ -293,6 +311,39 @@ export async function updateMonitorSettings(
   }
 
   void syncScrapeFeedsForOwner(monitor.ownerId);
+}
+
+function clampDelay(sec: number | undefined): number {
+  return Math.min(Math.max(Math.round(Number(sec) || 0), 0), MAX_ALERT_DELAY_SEC);
+}
+
+/** Mute alerts for a monitor until `untilMs` (0 = unmute). Checks and incidents continue. */
+export async function setMonitorMute(monitor: Monitor, untilMs: number) {
+  try {
+    await updateDoc(doc(db, 'monitors', monitor.id), {
+      mutedUntilMs: Math.max(0, Math.round(untilMs)),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `monitors/${monitor.id}`);
+  }
+}
+
+/** Pause or resume all checking for a monitor. */
+export async function setMonitorPaused(monitor: Monitor, paused: boolean) {
+  try {
+    await updateDoc(doc(db, 'monitors', monitor.id), {
+      status: paused ? 'paused' : 'up',
+      updatedAt: serverTimestamp(),
+    });
+    await setDoc(
+      doc(db, 'public_status', monitor.id),
+      { status: paused ? 'paused' : 'up', updatedAt: serverTimestamp() },
+      { merge: true }
+    ).catch(() => undefined);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `monitors/${monitor.id}`);
+  }
 }
 
 export async function toggleSimulateOutage(monitor: Monitor, simulatedDown: boolean) {
@@ -947,31 +998,48 @@ export async function runHealthCheckForMonitor(params: {
     params.maintenanceWindows ?? [],
     probe.checkedAtMs
   );
-  const alertsPaused = Boolean(activeMaintenance?.suppressAlerts);
+  const maintenancePaused = Boolean(activeMaintenance?.suppressAlerts);
+  // Maintenance windows and per-monitor mute both hold alerts; incidents are still recorded.
+  const suppression = alertSuppression({
+    nowMs: probe.checkedAtMs,
+    mutedUntilMs: params.monitor.mutedUntilMs,
+    maintenance: activeMaintenance,
+  });
+  const alertsPaused = suppression !== null;
+  const pausedPublicMsg = `Scheduled maintenance in progress (${activeMaintenance?.title}). Monitoring alerts paused.`;
 
   let nextIncidentId = params.monitor.activeIncidentId;
   let publicMessage = activeMaintenance
     ? `Scheduled maintenance in progress: ${activeMaintenance.title}.`.slice(0, 300)
     : '';
 
-  // State transition: UP/DEGRADED -> DOWN
+  const sendDown = (incId: string, cause: string) =>
+    dispatchChannelAlerts({
+      ownerId: params.monitor.ownerId,
+      event: 'down',
+      monitorId: params.monitor.id,
+      monitorName: params.monitor.name,
+      monitorUrl: params.monitor.url,
+      httpCode: probe.httpCode,
+      latencyMs: probe.latencyMs,
+      cause,
+      incidentId: incId,
+      integrations: params.integrations,
+    });
+
+  // State transition: UP/DEGRADED -> DOWN (confirmed by >= 3 regions)
   if (probe.status === 'down' && !params.monitor.activeIncidentId) {
     const incId = generateId('inc');
     const causeText = (probe.error || `HTTP ${probe.httpCode} failure`).slice(0, 500);
-    const alertSummary = alertsPaused
-      ? `Alerts paused (${activeMaintenance?.title || 'Maintenance'})`.slice(0, 300)
-      : await dispatchChannelAlerts({
-          ownerId: params.monitor.ownerId,
-          event: 'down',
-          monitorId: params.monitor.id,
-          monitorName: params.monitor.name,
-          monitorUrl: params.monitor.url,
-          httpCode: probe.httpCode,
-          latencyMs: probe.latencyMs,
-          cause: causeText,
-          incidentId: incId,
-          integrations: params.integrations,
-        });
+    const decision = decideDownAlert({
+      isNewIncident: true,
+      startedAtMs: probe.checkedAtMs,
+      nowMs: probe.checkedAtMs,
+      alertDelaySec: params.monitor.alertDelaySec,
+      suppression,
+    });
+    const alertSummary =
+      decision.action === 'send' ? await sendDown(incId, causeText) : decision.action === 'hold' ? decision.summary : '';
 
     try {
       await setDoc(doc(db, 'incidents', incId), {
@@ -986,7 +1054,7 @@ export async function runHealthCheckForMonitor(params: {
         resolvedAtMs: 0,
         durationSec: 0,
         retryCount: 1,
-        notificationsSummary: alertSummary || 'No active channels',
+        notificationsSummary: (alertSummary || 'No active channels').slice(0, 300),
         isPublic: params.monitor.isPublic,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -996,30 +1064,43 @@ export async function runHealthCheckForMonitor(params: {
     }
 
     nextIncidentId = incId;
-    publicMessage = alertsPaused
-      ? `Scheduled maintenance in progress (${activeMaintenance?.title}). Monitoring alerts paused.`.slice(0, 300)
+    publicMessage = maintenancePaused
+      ? pausedPublicMsg.slice(0, 300)
       : `Outage detected (${causeText}). Auto-pinging every 30s until recovery.`.slice(0, 300);
   }
-  // Ongoing outage: increment 30s recovery probe counter
+  // Ongoing outage: increment recovery probe counter, release a delayed/held alert when due
   else if (probe.status === 'down' && params.monitor.activeIncidentId) {
     const incRef = doc(db, 'incidents', params.monitor.activeIncidentId);
     try {
       const incSnap = await getDoc(incRef);
       if (incSnap.exists() && incSnap.data().status === 'down') {
-        const currentRetries = Number(incSnap.data().retryCount || 1);
+        const data = incSnap.data();
+        const currentRetries = Number(data.retryCount || 1);
+        let summary = String(data.notificationsSummary || '');
+        const decision = decideDownAlert({
+          isNewIncident: false,
+          currentSummary: summary,
+          startedAtMs: Number(data.startedAtMs || probe.checkedAtMs),
+          nowMs: probe.checkedAtMs,
+          alertDelaySec: params.monitor.alertDelaySec,
+          suppression,
+        });
+        if (decision.action === 'send') {
+          summary = (await sendDown(incRef.id, (probe.error || String(data.cause)).slice(0, 500))) || summary;
+        }
         await updateDoc(incRef, {
           retryCount: currentRetries + 1,
-          cause: (probe.error || incSnap.data().cause).slice(0, 500),
+          cause: (probe.error || data.cause).slice(0, 500),
           httpCode: probe.httpCode,
-          notificationsSummary: incSnap.data().notificationsSummary,
+          notificationsSummary: summary.slice(0, 300),
           updatedAt: serverTimestamp(),
         });
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `incidents/${params.monitor.activeIncidentId}`);
     }
-    publicMessage = alertsPaused
-      ? `Scheduled maintenance in progress (${activeMaintenance?.title}). Monitoring alerts paused.`.slice(0, 300)
+    publicMessage = maintenancePaused
+      ? pausedPublicMsg.slice(0, 300)
       : `Outage ongoing (${probe.error || 'Unreachable'}). Auto-pinging every 30s.`.slice(0, 300);
   }
   // State transition: DOWN -> UP / DEGRADED (Recovery!)
@@ -1033,33 +1114,36 @@ export async function runHealthCheckForMonitor(params: {
         const resolvedAtMs = Math.max(probe.checkedAtMs, startedAtMs);
         const durationSec = Math.max(1, Math.round((resolvedAtMs - startedAtMs) / 1000));
         const currentRetries = Number(incSnap.data().retryCount || 1);
-
-        const recoverySummary = alertsPaused
-          ? 'Recovery during maintenance (alerts paused)'
-          : await dispatchChannelAlerts({
-              ownerId: params.monitor.ownerId,
-              event: 'recovery',
-              monitorId: params.monitor.id,
-              monitorName: params.monitor.name,
-              monitorUrl: params.monitor.url,
-              httpCode: probe.httpCode,
-              latencyMs: probe.latencyMs,
-              cause: `Recovered in ${durationSec}s (HTTP ${probe.httpCode})`,
-              incidentId: incId,
-              integrations: params.integrations,
-            });
-
         const existingSummary = String(incSnap.data().notificationsSummary || '');
-        const combinedSummary = recoverySummary
-          ? `${existingSummary}${existingSummary ? ' | Recovery: ' : 'Recovery: '}${recoverySummary}`.slice(0, 300)
-          : existingSummary;
+
+        let combinedSummary: string;
+        if (!downAlertWasSent(existingSummary)) {
+          // Nobody was told it was down, so don't announce a recovery either.
+          combinedSummary = describeRecoveryWithoutAlert(existingSummary, durationSec);
+        } else if (alertsPaused) {
+          combinedSummary = `${existingSummary} | Recovery: ${suppression}`.slice(0, 300);
+        } else {
+          const recoverySummary = await dispatchChannelAlerts({
+            ownerId: params.monitor.ownerId,
+            event: 'recovery',
+            monitorId: params.monitor.id,
+            monitorName: params.monitor.name,
+            monitorUrl: params.monitor.url,
+            httpCode: probe.httpCode,
+            latencyMs: probe.latencyMs,
+            cause: `Recovered in ${durationSec}s (HTTP ${probe.httpCode})`,
+            incidentId: incId,
+            integrations: params.integrations,
+          });
+          combinedSummary = `${existingSummary} | Recovery: ${recoverySummary}`.slice(0, 300);
+        }
 
         await updateDoc(incRef, {
           status: 'resolved',
           resolvedAtMs,
           durationSec,
           retryCount: currentRetries + 1,
-          notificationsSummary: combinedSummary,
+          notificationsSummary: combinedSummary.slice(0, 300),
           updatedAt: serverTimestamp(),
         });
       }
@@ -1071,7 +1155,7 @@ export async function runHealthCheckForMonitor(params: {
       ? `Scheduled maintenance in progress: ${activeMaintenance.title}.`.slice(0, 300)
       : '';
   }
-  // Degraded spike or partial regional disruption
+  // Degraded spike or partial (unconfirmed) regional disruption
   else if (probe.status === 'degraded' && params.monitor.status === 'up' && !alertsPaused) {
     await dispatchChannelAlerts({
       ownerId: params.monitor.ownerId,
@@ -1202,19 +1286,42 @@ export async function runHealthCheckForMonitor(params: {
   return probe;
 }
 
-export async function fetchMonitorChecks(monitorId: string, ownerId: string): Promise<MonitorCheck[]> {
-  try {
-    const q = query(
-      collection(db, 'monitors', monitorId, 'checks'),
-      where('ownerId', '==', ownerId),
-      limit(100)
-    );
-    const snap = await getDocs(q);
-    return snap.docs
+/** Firestore reports a missing composite index as `failed-precondition`. */
+export function isMissingIndexError(err: unknown): boolean {
+  const code = (err as { code?: string } | null)?.code ?? '';
+  return code === 'failed-precondition' || /requires an index/i.test(String((err as Error)?.message ?? ''));
+}
+
+/**
+ * Newest checks first. Uses the (ownerId, checkedAtMs desc) index from
+ * firestore.indexes.json; until that index is deployed, falls back to document-ID
+ * order (check IDs embed a timestamp, so the last page is the newest).
+ */
+export async function fetchMonitorChecks(monitorId: string, ownerId: string, max = 300): Promise<MonitorCheck[]> {
+  const col = collection(db, 'monitors', monitorId, 'checks');
+  const toList = (docs: Array<{ id: string; data: () => unknown }>) =>
+    docs
       .map((d) => ({ id: d.id, ...(d.data() as Omit<MonitorCheck, 'id'>) }))
       .sort((a, b) => b.checkedAtMs - a.checkedAtMs);
+  try {
+    const snap = await getDocs(query(col, where('ownerId', '==', ownerId), orderBy('checkedAtMs', 'desc'), limit(max)));
+    return toList(snap.docs);
   } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, `monitors/${monitorId}/checks`);
+    if (!isMissingIndexError(err)) {
+      handleFirestoreError(err, OperationType.LIST, `monitors/${monitorId}/checks`);
+    }
+    console.warn('[PulseGuard] checks index not deployed yet — run: npx firebase deploy --only firestore');
+    try {
+      const snap = await getDocs(query(col, where('ownerId', '==', ownerId), orderBy(documentId()), limitToLast(max)));
+      return toList(snap.docs);
+    } catch {
+      try {
+        const snap = await getDocs(query(col, where('ownerId', '==', ownerId), limit(max)));
+        return toList(snap.docs);
+      } catch (err3) {
+        handleFirestoreError(err3, OperationType.LIST, `monitors/${monitorId}/checks`);
+      }
+    }
   }
 }
 

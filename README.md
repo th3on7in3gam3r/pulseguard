@@ -114,13 +114,41 @@ Both accept `Authorization: Bearer <CRON_SECRET>` or `x-cron-secret: <CRON_SECRE
 
 4. Set `NEXT_PUBLIC_SERVER_SCHEDULER=true` and redeploy so open dashboards stop running their own check loop.
 
-### 4. Deploy Firestore rules
+### 4. Deploy Firestore rules and indexes
 
-The rules now allow the 7 regions and require ≥ 3 regions when a monitor is created or edited. Older monitors with fewer regions are padded to 3 on their next check.
+The rules allow the 7 regions, require ≥ 3 regions when a monitor is created or edited, and allow the mute / alert-delay fields. The indexes make history load newest-first. `firebase.json` and `.firebaserc` already point at your project and database.
 
 ```bash
-npx firebase deploy --only firestore:rules
+npx firebase login
+npx firebase deploy --only firestore
 ```
+
+Until the indexes finish building (a few minutes), the dashboard falls back to a slower query automatically.
+
+### 5. Sign-in (email link + Google)
+
+Firebase console → **Authentication → Sign-in method**:
+1. Enable **Email/Password**, then turn on **Email link (passwordless sign-in)**.
+2. Keep **Google** enabled if you want it.
+3. **Settings → Authorized domains**: add your Vercel domain (and any custom domain).
+
+On the sign-in screen, enter your email, tap the link in your inbox, and you stay signed in on that device. Set `ALLOWED_EMAILS` to make the instance private.
+
+### 6. Optional: dead-man's switch
+
+Create a free check at healthchecks.io with a 5-minute period, put its ping URL in `HEARTBEAT_URL`. Every scheduler run pings it; if PulseGuard stops running, healthchecks.io alerts you.
+
+## Day-to-day
+
+- **Quick add:** paste a URL at the top of Monitors → Add. Uses 3 regions, 60 s checks, daily SSL.
+- **⋯ menu per monitor:** check now, test outage, mute (1h / 8h / 24h / 1 week / until unmuted), pause / resume, edit, delete (asks first).
+- **Alert delay (Edit):** only send the DOWN alert if still down after 1–30 min. Blips that recover inside the delay are logged but send nothing — not even a recovery.
+- **Severity:** Down = critical; SSL expiry and Degraded = warning; Recovery = info (sent only if you were told about the outage). Choose per channel which events it gets.
+- **Alerts tab → Test all channels:** sends one labelled test to every enabled channel.
+- **History tab:** incidents and alert deliveries by day, filter by monitor / type / 24h–30d, CSV export, failed deliveries highlighted.
+- **System strip:** shows whether the scheduler ran recently, probe agent health, and the dead-man's switch. If the scheduler stalls for 3 minutes, an open dashboard takes over checking until it recovers.
+- Old checks (>30 days) are deleted by the daily sweep.
+- Add PulseGuard to your phone's home screen (Share → Add to Home Screen) for an app-like console.
 
 ## Tests
 
@@ -128,13 +156,14 @@ npx firebase deploy --only firestore:rules
 npm test
 ```
 
-33 tests, covering:
+48 tests, covering:
 
 - quorum rules
 - SSL alert lifecycle (alerts at exactly 30/15/7 days and on expiry, no repeats, re-arms after renewal)
 - real probe agents started as separate processes (signature, replay and SSRF rejection, misrouted and dead agents)
 - live TLS inspection
 - the full server scheduler against an in-memory Firestore, checking every document it writes against the field rules in `firestore.rules`
+- mute, alert delay, blip suppression, heartbeat, 30-day retention and the `ALLOWED_EMAILS` allowlist
 
 The probe and SSL tests need outbound internet.
 

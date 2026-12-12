@@ -95,7 +95,7 @@ service cloud.firestore {
           'lastCheckedAtMs', 'regions', 'regionSummary', 'sslWarnDays', 'sslStatus',
           'sslExpiresAtMs', 'sslDaysRemaining', 'sslIssuer', 'sslSubject', 'sslError',
           'sslLastAlertedAtMs', 'sslLastCheckedAtMs', 'sslLastAlertMilestone',
-          'keywordMode', 'keywordRule', 'createdAt', 'updatedAt'
+          'keywordMode', 'keywordRule', 'mutedUntilMs', 'alertDelaySec', 'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
@@ -130,6 +130,9 @@ service cloud.firestore {
         && data.sslLastAlertMilestone in [-1, 0, 7, 15, 30]
         && data.keywordMode in ['none', 'substring', 'json_key']
         && data.keywordRule is string && data.keywordRule.size() <= 200
+        // Optional alert-control fields (absent on monitors created before they existed)
+        && data.get('mutedUntilMs', 0) is int && data.get('mutedUntilMs', 0) >= 0
+        && data.get('alertDelaySec', 0) is int && data.get('alertDelaySec', 0) >= 0 && data.get('alertDelaySec', 0) <= 3600
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -370,8 +373,13 @@ service cloud.firestore {
           // Action: Edit monitor settings (including regions, SSL threshold, and keyword validation)
           (incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'url', 'normalIntervalSec', 'downRetrySec', 'timeoutMs',
-            'isPublic', 'status', 'regions', 'sslWarnDays', 'keywordMode', 'keywordRule', 'updatedAt'
+            'isPublic', 'status', 'regions', 'sslWarnDays', 'keywordMode', 'keywordRule',
+            'alertDelaySec', 'updatedAt'
           ]) && hasConfirmQuorum(incoming())) ||
+          // Action: Mute / unmute alerts, or pause / resume monitoring
+          incoming().diff(existing()).affectedKeys().hasOnly(['mutedUntilMs', 'updatedAt']) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            && (incoming().status == 'paused' || existing().status == 'paused')) ||
           // Action: Record health check / multi-region / SSL telemetry / outage transition
           incoming().diff(existing()).affectedKeys().hasOnly([
             'status', 'lastStatusCode', 'lastLatencyMs', 'lastError',

@@ -3,10 +3,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection,
+  documentId,
   limit,
+  limitToLast,
   onSnapshot,
+  orderBy,
   query,
   where,
+  type CollectionReference,
+  type QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import {
   Activity,
@@ -30,10 +35,18 @@ import {
   Zap,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
+import { MonitorList } from '@/components/MonitorList';
+import { QuickAddMonitor } from '@/components/QuickAddMonitor';
+import { HistoryPanel } from '@/components/HistoryPanel';
+import { SystemHealthStrip, useSystemStatus } from '@/components/SystemHealth';
+import type { MonitorActionHandlers } from '@/components/MonitorActionsMenu';
 import { useFirebaseAuth } from '@/components/FirebaseProvider';
 import {
   createMonitor,
   fetchMonitorChecks,
+  isMissingIndexError,
+  setMonitorMute,
+  setMonitorPaused,
   getActiveMaintenanceForMonitor,
   isWindowActiveAt,
   normalizeMonitor,
@@ -49,7 +62,6 @@ import { UptimeCharts } from '@/components/UptimeCharts';
 import { HourlyLatencyHeatmap } from '@/components/HourlyLatencyHeatmap';
 import { MonitorModal } from '@/components/MonitorModal';
 import { IntegrationsPanel } from '@/components/IntegrationsPanel';
-import { IncidentsPanel } from '@/components/IncidentsPanel';
 import { MaintenancePanel } from '@/components/MaintenancePanel';
 import { StatusPageView } from '@/components/StatusPageView';
 import {
@@ -65,6 +77,41 @@ import {
   type RegionCode,
 } from '@/lib/types';
 
+/**
+ * Live, newest-first listener. Needs the composite index in firestore.indexes.json;
+ * until it is deployed, falls back to document-ID order (IDs embed a timestamp).
+ */
+function subscribeNewestFirst(
+  col: CollectionReference,
+  ownerId: string,
+  field: string,
+  max: number,
+  onDocs: (docs: QueryDocumentSnapshot[]) => void,
+  label: string
+): () => void {
+  let unsub = onSnapshot(
+    query(col, where('ownerId', '==', ownerId), orderBy(field, 'desc'), limit(max)),
+    (snap) => onDocs(snap.docs),
+    (err) => {
+      if (!isMissingIndexError(err)) {
+        handleFirestoreError(err, OperationType.LIST, label);
+      }
+      console.warn(`[PulseGuard] ${label} index not deployed yet — run: npx firebase deploy --only firestore`);
+      unsub = onSnapshot(
+        query(col, where('ownerId', '==', ownerId), orderBy(documentId()), limitToLast(max)),
+        (snap) => onDocs(snap.docs),
+        () =>
+          (unsub = onSnapshot(
+            query(col, where('ownerId', '==', ownerId), limit(max)),
+            (snap) => onDocs(snap.docs),
+            (e) => handleFirestoreError(e, OperationType.LIST, label)
+          ))
+      );
+    }
+  );
+  return () => unsub();
+}
+
 const SERVER_SCHEDULER_ENABLED = process.env.NEXT_PUBLIC_SERVER_SCHEDULER === 'true';
 
 type ActiveTab = 'overview' | 'incidents' | 'maintenance' | 'integrations' | 'status';
@@ -76,7 +123,9 @@ export function DashboardApp() {
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [darkMode, setDarkMode] = useState(false);
+  const [darkMode, setDarkMode] = useState(
+    () => typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
+  );
 
   const [monitors, setMonitors] = useState<Monitor[]>([]);
   const [incidents, setIncidents] = useState<Incident[]>([]);
@@ -97,6 +146,15 @@ export function DashboardApp() {
   const [seeding, setSeeding] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [nowTickMs, setNowTickMs] = useState(() => Date.now());
+
+  // Server scheduler heartbeat. If it stalls, this open tab takes over checking.
+  const { status: systemStatus, notAllowed, error: systemError } = useSystemStatus(user);
+  const schedulerStale = Boolean(systemStatus && (systemStatus.scheduler.stale || !systemStatus.scheduler.configured));
+  const browserRunsChecks = !SERVER_SCHEDULER_ENABLED || schedulerStale;
+  const browserRunsChecksRef = useRef(browserRunsChecks);
+  useEffect(() => {
+    browserRunsChecksRef.current = browserRunsChecks;
+  }, [browserRunsChecks]);
 
   // Refs for clean 1-second timer scheduler without re-subscribing intervals
   const monitorsRef = useRef<Monitor[]>([]);
@@ -126,10 +184,11 @@ export function DashboardApp() {
   }, [selectedMonitorId]);
 
   useEffect(() => {
-    if (darkMode) {
-      document.documentElement.classList.add('dark');
-    } else {
-      document.documentElement.classList.remove('dark');
+    document.documentElement.classList.toggle('dark', darkMode);
+    try {
+      localStorage.setItem('pulseguard.theme', darkMode ? 'dark' : 'light');
+    } catch {
+      // ignore (private mode)
     }
   }, [darkMode]);
 
@@ -161,20 +220,18 @@ export function DashboardApp() {
       }
     );
 
-    const incidentsQ = query(
+    const unsubIncidents = subscribeNewestFirst(
       collection(db, 'incidents'),
-      where('ownerId', '==', uid),
-      limit(100)
-    );
-    const unsubIncidents = onSnapshot(
-      incidentsQ,
-      (snap) => {
-        const list = snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as Omit<Incident, 'id'>) }))
-          .sort((a, b) => b.startedAtMs - a.startedAtMs);
-        setIncidents(list);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'incidents')
+      uid,
+      'startedAtMs',
+      300,
+      (docs) =>
+        setIncidents(
+          docs
+            .map((d) => ({ id: d.id, ...(d.data() as Omit<Incident, 'id'>) }))
+            .sort((a, b) => b.startedAtMs - a.startedAtMs)
+        ),
+      'incidents'
     );
 
     const integrationsQ = query(
@@ -193,20 +250,18 @@ export function DashboardApp() {
       (err) => handleFirestoreError(err, OperationType.LIST, 'integrations')
     );
 
-    const logsQ = query(
+    const unsubLogs = subscribeNewestFirst(
       collection(db, 'alert_logs'),
-      where('ownerId', '==', uid),
-      limit(100)
-    );
-    const unsubLogs = onSnapshot(
-      logsQ,
-      (snap) => {
-        const list = snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as Omit<AlertLog, 'id'>) }))
-          .sort((a, b) => b.dispatchedAtMs - a.dispatchedAtMs);
-        setAlertLogs(list);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'alert_logs')
+      uid,
+      'dispatchedAtMs',
+      300,
+      (docs) =>
+        setAlertLogs(
+          docs
+            .map((d) => ({ id: d.id, ...(d.data() as Omit<AlertLog, 'id'>) }))
+            .sort((a, b) => b.dispatchedAtMs - a.dispatchedAtMs)
+        ),
+      'alert_logs'
     );
 
     const maintQ = query(
@@ -319,7 +374,7 @@ export function DashboardApp() {
     const timer = setInterval(() => {
       const now = Date.now();
       setNowTickMs(now);
-      if (SERVER_SCHEDULER_ENABLED) return;
+      if (!browserRunsChecksRef.current) return;
 
       for (const mon of monitorsRef.current) {
         if (mon.status === 'paused') continue;
@@ -367,13 +422,50 @@ export function DashboardApp() {
     );
   }, [monitors]);
 
+  const [pingingAll, setPingingAll] = useState(false);
   async function handleCheckAllNow() {
-    for (const m of monitors) {
-      if (m.status !== 'paused') {
-        await executeCheck(m, m.status === 'down');
-      }
+    setPingingAll(true);
+    try {
+      const queue = monitors.filter((m) => m.status !== 'paused');
+      const workers = Array.from({ length: Math.min(4, queue.length) }, async () => {
+        for (let m = queue.shift(); m; m = queue.shift()) {
+          await executeCheck(m, m.status === 'down');
+        }
+      });
+      await Promise.all(workers);
+    } finally {
+      setPingingAll(false);
     }
   }
+
+  async function handleQuickAdd(url: string, name: string) {
+    if (!uid) return;
+    const created = await createMonitor({
+      ownerId: uid,
+      name,
+      url,
+      normalIntervalSec: 60,
+      timeoutMs: 8000,
+      isPublic: true,
+      regions: [],
+      sslWarnDays: 30,
+    });
+    setSelectedMonitorId(created.id);
+    void executeCheck(created, false, true);
+  }
+
+  const monitorHandlers: MonitorActionHandlers = {
+    onCheck: (m) => void executeCheck(m, m.status === 'down'),
+    onToggleSimulate: (m) => void handleToggleSimulate(m),
+    onMute: (m, untilMs) => void setMonitorMute(m, untilMs).catch((e) => setBannerError(String(e?.message || e))),
+    onTogglePause: (m) =>
+      void setMonitorPaused(m, m.status !== 'paused').catch((e) => setBannerError(String(e?.message || e))),
+    onEdit: (m) => {
+      setEditingMonitor(m);
+      setModalOpen(true);
+    },
+    onDelete: (m) => void removeMonitor(m.id, uid),
+  };
 
   async function handleToggleSimulate(monitor: Monitor) {
     const nextSim = !monitor.simulatedDown;
@@ -405,19 +497,39 @@ export function DashboardApp() {
 
   const navItems: Array<{ id: ActiveTab; label: string; icon: React.ReactNode }> = [
     { id: 'overview', label: 'Overview', icon: <Activity className="w-4 h-4 shrink-0" /> },
-    { id: 'incidents', label: 'Incidents & CSV', icon: <FileText className="w-4 h-4 shrink-0" /> },
+    { id: 'incidents', label: 'History', icon: <FileText className="w-4 h-4 shrink-0" /> },
     { id: 'maintenance', label: 'Maintenance', icon: <Wrench className="w-4 h-4 shrink-0" /> },
-    { id: 'integrations', label: 'Integrations', icon: <Bell className="w-4 h-4 shrink-0" /> },
-    { id: 'status', label: 'Public Status Page', icon: <Globe className="w-4 h-4 shrink-0" /> },
+    { id: 'integrations', label: 'Alerts', icon: <Bell className="w-4 h-4 shrink-0" /> },
+    { id: 'status', label: 'Status Page', icon: <Globe className="w-4 h-4 shrink-0" /> },
   ];
 
   const tabHeadingMap: Record<ActiveTab, string> = {
-    overview: 'Monitors / Overview',
-    incidents: 'Incidents / CSV Ledger',
-    maintenance: 'Maintenance / Planned Deployments',
-    integrations: 'Alerts / SMS & Webhooks',
-    status: 'Status Page / Live Projection',
+    overview: 'Monitors',
+    incidents: 'History',
+    maintenance: 'Maintenance',
+    integrations: 'Alert channels',
+    status: 'Public status page',
   };
+
+  if (notAllowed) {
+    return (
+      <div className="min-h-[100dvh] flex items-center justify-center p-6 bg-slate-50 dark:bg-slate-950">
+        <div className="max-w-sm w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4 text-center">
+          <h1 className="text-base font-semibold text-slate-900 dark:text-slate-100">This PulseGuard is private</h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400">
+            {user?.email} isn&apos;t on this instance&apos;s allowed list.
+          </p>
+          <button
+            type="button"
+            onClick={logOut}
+            className="w-full px-4 py-2.5 text-sm font-medium rounded-xl bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900"
+          >
+            Sign out
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen flex bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -576,7 +688,7 @@ export function DashboardApp() {
       {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Top Workspace Bar */}
-        <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-6 py-3.5 flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3 pt-[max(env(safe-area-inset-top),12px)] flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -596,10 +708,12 @@ export function DashboardApp() {
               <button
                 type="button"
                 onClick={handleCheckAllNow}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                disabled={pingingAll}
+                aria-label="Check all monitors now"
+                className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
               >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>Ping All</span>
+                <RefreshCw className={`w-3.5 h-3.5 ${pingingAll ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline">Check all</span>
               </button>
             )}
             <button
@@ -608,15 +722,16 @@ export function DashboardApp() {
                 setEditingMonitor(null);
                 setModalOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0"
+              aria-label="Add monitor"
+              className="inline-flex items-center gap-1.5 h-9 px-3 sm:px-4 text-xs font-medium rounded-lg bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>Add Monitor</span>
+              <span className="hidden sm:inline">Add monitor</span>
             </button>
           </div>
         </header>
 
-        <main className="flex-1 p-6 max-w-6xl w-full mx-auto space-y-6">
+        <main className="flex-1 p-4 sm:p-6 pb-28 lg:pb-6 max-w-6xl w-full mx-auto space-y-4 sm:space-y-6">
           {bannerError && (
             <div className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-4 py-3 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4">
               <span>{bannerError}</span>
@@ -653,8 +768,27 @@ export function DashboardApp() {
                 </div>
               )}
 
+              <SystemHealthStrip
+                status={systemStatus}
+                error={systemError}
+                serverSchedulerEnabled={SERVER_SCHEDULER_ENABLED}
+                browserFallback={browserRunsChecks}
+                nowMs={nowTickMs}
+              />
+
+              {!loadingData && (
+                <QuickAddMonitor
+                  onQuickAdd={handleQuickAdd}
+                  onOpenAdvanced={() => {
+                    setEditingMonitor(null);
+                    setModalOpen(true);
+                  }}
+                  existingUrls={monitors.map((m) => m.url)}
+                />
+              )}
+
               {/* KPI Summary Row */}
-              <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
                 <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
                   <div className="text-xs text-slate-500 dark:text-slate-400">
                     Monitored Endpoints
@@ -751,191 +885,32 @@ export function DashboardApp() {
                 </section>
               ) : (
                 <>
-                  {/* Monitored Endpoints Grid */}
-                  <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-                    <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-4">
-                      <div>
-                        <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                          Real-Time Endpoint Status
-                        </h2>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                          Select any row to inspect its 30-day uptime bars and latency history. Outages auto-ping every 30s.
-                        </p>
-                      </div>
-                      {incidents.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => downloadIncidentsCsv(incidents)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>Export Incidents CSV</span>
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left border-collapse">
-                        <thead>
-                          <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                            <th className="py-2.5 px-4">Service</th>
-                            <th className="py-2.5 px-4">Status</th>
-                            <th className="py-2.5 px-4">Regions</th>
-                            <th className="py-2.5 px-4">SSL</th>
-                            <th className="py-2.5 px-4 text-right">HTTP</th>
-                            <th className="py-2.5 px-4 text-right">Latency</th>
-                            <th className="py-2.5 px-4 text-right">30d Uptime</th>
-                            <th className="py-2.5 px-4">Next Check</th>
-                            <th className="py-2.5 px-4 text-right">Actions</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                          {monitors.map((mon) => {
-                            const selected = selectedMonitor?.id === mon.id;
-                            const isChecking = Boolean(checkingIds[mon.id]);
-                            const rem = getRemainingSec(mon);
-
-                            return (
-                              <tr
-                                key={mon.id}
-                                onClick={() => setSelectedMonitorId(mon.id)}
-                                className={`cursor-pointer transition-colors ${
-                                  selected
-                                    ? 'bg-slate-50 dark:bg-slate-800/60'
-                                    : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/30'
-                                }`}
-                              >
-                                <td className="py-3 px-4">
-                                  <div className="font-semibold text-slate-900 dark:text-slate-100">
-                                    {mon.name}
-                                  </div>
-                                  <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate max-w-[230px]">
-                                    {mon.url}
-                                    {mon.keywordMode !== 'none' && mon.keywordRule
-                                      ? ` · ${mon.keywordMode === 'json_key' ? 'JSON' : 'Keyword'}: ${mon.keywordRule}`
-                                      : ''}
-                                  </div>
-                                  {getActiveMaintenanceForMonitor(
-                                    mon.id,
-                                    activeMaintenanceWindows,
-                                    nowTickMs
-                                  ) && (
-                                    <div className="text-[11px] text-amber-700 dark:text-amber-400 font-medium">
-                                      Maintenance active · Alerts paused
-                                    </div>
-                                  )}
-                                  {mon.lastError && (
-                                    <div className="text-[11px] text-red-600 dark:text-red-400 truncate max-w-[230px]">
-                                      {mon.lastError}
-                                    </div>
-                                  )}
-                                </td>
-
-                                <td className="py-3 px-4 whitespace-nowrap">
-                                  <StatusIndicator status={mon.status} />
-                                </td>
-
-                                <td className="py-3 px-4 font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                                  {mon.regions.length} {mon.regions.length === 1 ? 'region' : 'regions'}
-                                </td>
-
-                                <td className="py-3 px-4 whitespace-nowrap">
-                                  <SslStatusBadge
-                                    sslStatus={mon.sslStatus}
-                                    daysRemaining={mon.sslDaysRemaining}
-                                  />
-                                </td>
-
-                                <td className="py-3 px-4 font-mono tabular-nums text-right text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                                  {mon.lastStatusCode > 0 ? mon.lastStatusCode : '—'}
-                                </td>
-
-                                <td className="py-3 px-4 font-mono tabular-nums text-right text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                                  {mon.lastLatencyMs > 0 ? `${mon.lastLatencyMs} ms` : '—'}
-                                </td>
-
-                                <td className="py-3 px-4 font-mono tabular-nums text-right font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                                  {mon.uptime30d.toFixed(2)}%
-                                </td>
-
-                                <td className="py-3 px-4 font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                                  {mon.status === 'paused'
-                                    ? 'Paused'
-                                    : isChecking
-                                      ? 'Probing...'
-                                      : mon.status === 'down'
-                                        ? `30s retry in ${rem}s`
-                                        : `In ${rem}s`}
-                                </td>
-
-                                <td
-                                  className="py-3 px-4 text-right whitespace-nowrap"
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  <div className="inline-flex items-center gap-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => executeCheck(mon, mon.status === 'down')}
-                                      disabled={isChecking}
-                                      title="Run immediate health check"
-                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
-                                    >
-                                      <Play className="w-3 h-3" />
-                                      <span>Ping</span>
-                                    </button>
-
-                                    <button
-                                      type="button"
-                                      onClick={() => handleToggleSimulate(mon)}
-                                      disabled={isChecking}
-                                      title={
-                                        mon.simulatedDown
-                                          ? 'Restore endpoint & trigger recovery alert'
-                                          : 'Simulate outage to test SMS alerts, status page & 30s retry'
-                                      }
-                                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-md border transition-colors ${
-                                        mon.simulatedDown
-                                          ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
-                                          : 'border-amber-200 bg-amber-50/70 text-amber-800 hover:bg-amber-100 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-300'
-                                      }`}
-                                    >
-                                      <Zap className="w-3 h-3" />
-                                      <span>{mon.simulatedDown ? 'Restore' : 'Test Outage'}</span>
-                                    </button>
-
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setEditingMonitor(mon);
-                                        setModalOpen(true);
-                                      }}
-                                      aria-label={`Edit ${mon.name}`}
-                                      className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:hover:text-slate-100 dark:hover:bg-slate-800"
-                                    >
-                                      <Pencil className="w-3.5 h-3.5" />
-                                    </button>
-
-                                    <button
-                                      type="button"
-                                      onClick={() => removeMonitor(mon.id, uid)}
-                                      aria-label={`Delete ${mon.name}`}
-                                      className="p-1.5 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </button>
-                                  </div>
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  </section>
+                  <MonitorList
+                    monitors={monitors}
+                    selectedId={selectedMonitor?.id ?? null}
+                    onSelect={(id) => {
+                      setSelectedMonitorId(id);
+                      if (window.matchMedia('(max-width: 767px)').matches) {
+                        requestAnimationFrame(() =>
+                          document.getElementById('monitor-details')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                        );
+                      }
+                    }}
+                    checkingIds={checkingIds}
+                    nowMs={nowTickMs}
+                    getRemainingSec={getRemainingSec}
+                    isInMaintenance={(m) => Boolean(getActiveMaintenanceForMonitor(m.id, activeMaintenanceWindows, nowTickMs))}
+                    handlers={monitorHandlers}
+                  />
 
                   {/* Selected Monitor Multi-Region & SSL Certificate Telemetry */}
                   {selectedMonitor && (
-                    <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    <h2 id="monitor-details" className="scroll-mt-20 text-sm font-semibold text-slate-700 dark:text-slate-300 pt-2">
+                      {selectedMonitor.name} · details
+                    </h2>
+                  )}
+                  {selectedMonitor && (
+                    <section className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
                       {/* Multi-Region Probe Status */}
                       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
                         <div className="flex items-center justify-between gap-3">
@@ -1149,7 +1124,7 @@ export function DashboardApp() {
           )}
 
           {activeTab === 'incidents' && (
-            <IncidentsPanel incidents={incidents} monitors={monitors} nowMs={nowTickMs} />
+            <HistoryPanel incidents={incidents} alertLogs={alertLogs} monitors={monitors} nowMs={nowTickMs} />
           )}
 
           {activeTab === 'maintenance' && uid && (
@@ -1176,6 +1151,47 @@ export function DashboardApp() {
           )}
         </main>
       </div>
+
+      {/* Bottom tab bar (phones / tablets) */}
+      <nav
+        aria-label="Primary"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-t border-slate-200 dark:border-slate-800 pb-[env(safe-area-inset-bottom)]"
+      >
+        <div className="grid grid-cols-5">
+          {navItems.map((item) => {
+            const active = activeTab === item.id;
+            const badge =
+              item.id === 'incidents' && activeIncidents.length > 0
+                ? activeIncidents.length
+                : item.id === 'maintenance' && activeMaintenanceWindows.length > 0
+                  ? activeMaintenanceWindows.length
+                  : 0;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setActiveTab(item.id);
+                  window.scrollTo({ top: 0 });
+                }}
+                aria-current={active ? 'page' : undefined}
+                className={`relative flex flex-col items-center justify-center gap-1 py-2.5 min-h-[56px] text-[11px] font-medium ${
+                  active ? 'text-slate-900 dark:text-white' : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                {item.icon}
+                <span className="truncate max-w-full px-1">{item.label}</span>
+                {badge > 0 && (
+                  <span className="absolute top-1.5 left-1/2 ml-2 min-w-4 h-4 px-1 rounded-full bg-red-600 text-white text-[10px] leading-4 font-semibold">
+                    {badge}
+                  </span>
+                )}
+                {active && <span className="absolute top-0 inset-x-6 h-0.5 rounded-full bg-slate-900 dark:bg-white" />}
+              </button>
+            );
+          })}
+        </div>
+      </nav>
 
       {modalOpen && (
         <MonitorModal

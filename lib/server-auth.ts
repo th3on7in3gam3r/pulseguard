@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import firebaseConfig from '../firebase-applet-config.json';
+import { isEmailAllowed } from '@/lib/server/allowlist';
 
 export interface VerifiedUser {
   uid: string;
@@ -9,7 +10,14 @@ export interface VerifiedUser {
   emailVerified: boolean;
 }
 
-export async function verifyBearerAuth(req: NextRequest): Promise<VerifiedUser | null> {
+/**
+ * Verifies the Firebase ID token. With `enforceAllowlist` (default) users outside
+ * ALLOWED_EMAILS are rejected too; pass false to learn *who* is calling first.
+ */
+export async function verifyBearerAuth(
+  req: NextRequest,
+  opts: { enforceAllowlist?: boolean } = {}
+): Promise<VerifiedUser | null> {
   const authHeader = req.headers.get('authorization');
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return null;
@@ -35,6 +43,9 @@ export async function verifyBearerAuth(req: NextRequest): Promise<VerifiedUser |
     };
     const user = data.users?.[0];
     if (!user?.localId || !user.emailVerified) {
+      return null;
+    }
+    if (opts.enforceAllowlist !== false && !isEmailAllowed(user.email)) {
       return null;
     }
     return {

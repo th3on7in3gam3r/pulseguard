@@ -3,8 +3,12 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import {
   User,
+  isSignInWithEmailLink,
   onAuthStateChanged,
+  sendSignInLinkToEmail,
+  signInWithEmailLink,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
 } from 'firebase/auth';
 import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
@@ -15,6 +19,11 @@ interface FirebaseContextValue {
   authReady: boolean;
   authError: string | null;
   signInWithGoogle: () => Promise<void>;
+  /** Email a passwordless sign-in link. Resolves true when the email was sent. */
+  sendEmailLink: (email: string) => Promise<boolean>;
+  /** True when the page was opened from a sign-in link on a device that doesn't know the email. */
+  emailLinkNeedsEmail: boolean;
+  completeEmailLink: (email: string) => Promise<void>;
   logOut: () => Promise<void>;
 }
 
@@ -23,8 +32,56 @@ const FirebaseContext = createContext<FirebaseContextValue>({
   authReady: false,
   authError: null,
   signInWithGoogle: async () => {},
+  sendEmailLink: async () => false,
+  emailLinkNeedsEmail: false,
+  completeEmailLink: async () => {},
   logOut: async () => {},
 });
+
+const EMAIL_KEY = 'pulseguard.emailForSignIn';
+
+function readStoredEmail(): string {
+  try {
+    return window.localStorage.getItem(EMAIL_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function storeEmail(email: string | null) {
+  try {
+    if (email) window.localStorage.setItem(EMAIL_KEY, email);
+    else window.localStorage.removeItem(EMAIL_KEY);
+  } catch {
+    // private mode: the user will be asked to confirm their email
+  }
+}
+
+/** Turn Firebase auth error codes into something actionable. */
+function friendlyAuthError(err: unknown): string {
+  const code = (err as { code?: string } | null)?.code ?? '';
+  const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+  switch (code) {
+    case 'auth/unauthorized-domain':
+      return `Sign-in isn't allowed on ${host} yet. Add it in Firebase console → Authentication → Settings → Authorized domains.`;
+    case 'auth/operation-not-allowed':
+      return 'Email-link sign-in is turned off. In Firebase console → Authentication → Sign-in method, enable Email/Password and "Email link (passwordless sign-in)".';
+    case 'auth/invalid-email':
+      return 'That email address looks invalid.';
+    case 'auth/invalid-action-code':
+    case 'auth/expired-action-code':
+      return 'That sign-in link has expired or was already used. Request a new one.';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return '';
+    case 'auth/network-request-failed':
+      return 'Network error — check your connection and try again.';
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Wait a minute and try again.';
+    default:
+      return err instanceof Error ? err.message : 'Sign in failed';
+  }
+}
 
 export function useFirebaseAuth() {
   return useContext(FirebaseContext);
@@ -116,6 +173,35 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  // Opened from a sign-in link on a device that doesn't remember the email → ask for it.
+  const [emailLinkNeedsEmail, setEmailLinkNeedsEmail] = useState(
+    () => typeof window !== 'undefined' && isSignInWithEmailLink(auth, window.location.href) && !readStoredEmail()
+  );
+
+  const finishEmailLink = useCallback(async (email: string) => {
+    setAuthError(null);
+    try {
+      await signInWithEmailLink(auth, email.trim(), window.location.href);
+      storeEmail(null);
+      setEmailLinkNeedsEmail(false);
+    } catch (err) {
+      setAuthError(friendlyAuthError(err));
+    } finally {
+      // Drop the one-time code from the address bar either way.
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+  }, []);
+
+  // Complete a magic-link sign-in when the app is opened from the email.
+  useEffect(() => {
+    if (typeof window === 'undefined' || !isSignInWithEmailLink(auth, window.location.href)) return;
+    const stored = readStoredEmail();
+    if (!stored) return;
+    signInWithEmailLink(auth, stored, window.location.href)
+      .then(() => storeEmail(null))
+      .catch((err) => setAuthError(friendlyAuthError(err)))
+      .finally(() => window.history.replaceState(null, '', window.location.pathname));
+  }, []);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
@@ -137,8 +223,34 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Sign in failed';
-      setAuthError(message);
+      const code = (err as { code?: string } | null)?.code ?? '';
+      if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+        // Some mobile browsers / in-app webviews block popups: fall back to a full-page redirect.
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectErr) {
+          setAuthError(friendlyAuthError(redirectErr) || null);
+          return;
+        }
+      }
+      setAuthError(friendlyAuthError(err) || null);
+    }
+  }, []);
+
+  const sendEmailLink = useCallback(async (email: string) => {
+    setAuthError(null);
+    const clean = email.trim();
+    try {
+      await sendSignInLinkToEmail(auth, clean, {
+        url: `${window.location.origin}/`,
+        handleCodeInApp: true,
+      });
+      storeEmail(clean);
+      return true;
+    } catch (err) {
+      setAuthError(friendlyAuthError(err) || null);
+      return false;
     }
   }, []);
 
@@ -149,7 +261,18 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <FirestoreErrorBoundary>
-      <FirebaseContext.Provider value={{ user, authReady, authError, signInWithGoogle, logOut }}>
+      <FirebaseContext.Provider
+        value={{
+          user,
+          authReady,
+          authError,
+          signInWithGoogle,
+          sendEmailLink,
+          emailLinkNeedsEmail,
+          completeEmailLink: finishEmailLink,
+          logOut,
+        }}
+      >
         {children}
       </FirebaseContext.Provider>
     </FirestoreErrorBoundary>
