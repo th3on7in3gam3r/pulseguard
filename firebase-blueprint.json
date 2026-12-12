@@ -1,0 +1,962 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile and notification defaults.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the user."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Verified email address of the user."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "User display name."
+        },
+        "pageTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Custom title for the user's public status page."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": ["uid", "email", "displayName", "pageTitle", "createdAt", "updatedAt"]
+    },
+    "PublicWorkspace": {
+      "title": "PublicWorkspace",
+      "description": "Publicly readable non-PII status page header metadata.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner user ID."
+        },
+        "pageTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Public status page title."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether the public status page is enabled."
+        },
+        "logoUrl": {
+          "type": "string",
+          "maxLength": 65000,
+          "description": "Optional base64 image data URI for custom status page logo."
+        },
+        "accentColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Hex brand accent color for the public status page and embeds."
+        },
+        "operationalColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Custom hex color for operational status badges."
+        },
+        "degradedColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Custom hex color for degraded status badges."
+        },
+        "outageColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Custom hex color for outage status badges."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "pageTitle",
+        "isPublic",
+        "logoUrl",
+        "accentColor",
+        "operationalColor",
+        "degradedColor",
+        "outageColor",
+        "updatedAt"
+      ]
+    },
+    "Monitor": {
+      "title": "Monitor",
+      "description": "Website or API endpoint configured for multi-region uptime and SSL certificate monitoring.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Human-friendly service name."
+        },
+        "url": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 500,
+          "pattern": "^https?://.+",
+          "description": "Target HTTP/HTTPS URL to monitor."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["up", "down", "degraded", "paused"],
+          "description": "Current operational status."
+        },
+        "normalIntervalSec": {
+          "type": "integer",
+          "description": "Standard polling interval in seconds while healthy."
+        },
+        "downRetrySec": {
+          "type": "integer",
+          "description": "Fast recovery polling interval in seconds when down (default 30)."
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "description": "HTTP request timeout threshold in milliseconds."
+        },
+        "lastStatusCode": {
+          "type": "integer",
+          "description": "Most recent HTTP status code observed."
+        },
+        "lastLatencyMs": {
+          "type": "integer",
+          "description": "Most recent average response time in milliseconds."
+        },
+        "lastError": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Most recent error detail if unhealthy."
+        },
+        "uptime24h": {
+          "type": "number",
+          "description": "Calculated 24-hour uptime percentage."
+        },
+        "uptime30d": {
+          "type": "number",
+          "description": "Calculated 30-day uptime percentage."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether this monitor appears on the public status page."
+        },
+        "simulatedDown": {
+          "type": "boolean",
+          "description": "Non-destructive outage simulation toggle for testing 30s recovery and alerts."
+        },
+        "activeIncidentId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "ID of active downtime incident, or empty string when operational."
+        },
+        "lastCheckedAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds of the latest health check."
+        },
+        "regions": {
+          "type": "array",
+          "description": "Selected global probe regions (us-east, us-west, eu-central, ap-northeast, sa-east)."
+        },
+        "regionSummary": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Compact summary of latest per-region status and latency."
+        },
+        "sslWarnDays": {
+          "type": "integer",
+          "description": "Days before SSL certificate expiration to trigger expiry alerts."
+        },
+        "sslStatus": {
+          "type": "string",
+          "enum": ["valid", "expiring_soon", "expired", "invalid", "not_https", "unknown"],
+          "description": "Current SSL certificate validity state."
+        },
+        "sslExpiresAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds when the TLS certificate expires."
+        },
+        "sslDaysRemaining": {
+          "type": "integer",
+          "description": "Whole days remaining until SSL certificate expiration."
+        },
+        "sslIssuer": {
+          "type": "string",
+          "maxLength": 150,
+          "description": "Certificate Authority issuer name."
+        },
+        "sslSubject": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Certificate common name / subject."
+        },
+        "sslError": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "TLS validation error if invalid or expired."
+        },
+        "sslLastAlertedAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds when the last SSL expiry alert was dispatched."
+        },
+        "sslLastCheckedAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds when the SSL certificate was last inspected (daily cadence)."
+        },
+        "sslLastAlertMilestone": {
+          "type": "integer",
+          "description": "Last SSL expiry alert milestone sent (30, 15, 7, -1 for expired/invalid, or 0)."
+        },
+        "keywordMode": {
+          "type": "string",
+          "enum": ["none", "substring", "json_key"],
+          "description": "HTTP response body validation mode."
+        },
+        "keywordRule": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Expected response substring or JSON dot-path key/value rule."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "url",
+        "status",
+        "normalIntervalSec",
+        "downRetrySec",
+        "timeoutMs",
+        "lastStatusCode",
+        "lastLatencyMs",
+        "lastError",
+        "uptime24h",
+        "uptime30d",
+        "isPublic",
+        "simulatedDown",
+        "activeIncidentId",
+        "lastCheckedAtMs",
+        "regions",
+        "regionSummary",
+        "sslWarnDays",
+        "sslStatus",
+        "sslExpiresAtMs",
+        "sslDaysRemaining",
+        "sslIssuer",
+        "sslSubject",
+        "sslError",
+        "sslLastAlertedAtMs",
+        "sslLastCheckedAtMs",
+        "sslLastAlertMilestone",
+        "keywordMode",
+        "keywordRule",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MonitorCheck": {
+      "title": "MonitorCheck",
+      "description": "Individual multi-region ping sample recorded for a monitor.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "monitorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent monitor document ID."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["up", "down", "degraded"],
+          "description": "Check outcome."
+        },
+        "httpCode": {
+          "type": "integer",
+          "description": "Observed HTTP status code or 0 for network/timeout failure."
+        },
+        "latencyMs": {
+          "type": "integer",
+          "description": "Observed average latency across regions in milliseconds."
+        },
+        "checkedAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds when check ran."
+        },
+        "error": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Failure reason if not up."
+        },
+        "isRecoveryProbe": {
+          "type": "boolean",
+          "description": "True if executed during a 30-second outage recovery loop."
+        },
+        "regionsChecked": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Comma-separated list of checked global regions."
+        },
+        "regionDetail": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Per-region probe summary string."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        }
+      },
+      "required": [
+        "ownerId",
+        "monitorId",
+        "status",
+        "httpCode",
+        "latencyMs",
+        "checkedAtMs",
+        "error",
+        "isRecoveryProbe",
+        "regionsChecked",
+        "regionDetail",
+        "createdAt"
+      ]
+    },
+    "Incident": {
+      "title": "Incident",
+      "description": "Downtime incident record used for status page updates and CSV reporting.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "monitorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Associated monitor ID."
+        },
+        "monitorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Snapshot of monitor name."
+        },
+        "monitorUrl": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 500,
+          "pattern": "^https?://.+",
+          "description": "Snapshot of monitored URL."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["down", "resolved"],
+          "description": "Incident lifecycle state."
+        },
+        "cause": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "Failure cause or HTTP error message."
+        },
+        "httpCode": {
+          "type": "integer",
+          "description": "HTTP status code that triggered the incident."
+        },
+        "startedAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds when downtime started."
+        },
+        "resolvedAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds when resolved (0 while active)."
+        },
+        "durationSec": {
+          "type": "integer",
+          "description": "Total downtime duration in seconds."
+        },
+        "retryCount": {
+          "type": "integer",
+          "description": "Number of 30-second recovery probes attempted."
+        },
+        "notificationsSummary": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Summary of channels alerted."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether visible on the public status page."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "monitorId",
+        "monitorName",
+        "monitorUrl",
+        "status",
+        "cause",
+        "httpCode",
+        "startedAtMs",
+        "resolvedAtMs",
+        "durationSec",
+        "retryCount",
+        "notificationsSummary",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Integration": {
+      "title": "Integration",
+      "description": "Configured notification routing channel (SMS, Slack, PagerDuty, or Webhook).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["sms", "slack", "pagerduty", "webhook"],
+          "description": "Integration channel type."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Label for this integration."
+        },
+        "target": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 500,
+          "description": "Phone number, Slack webhook URL, PagerDuty routing key, or custom webhook URL."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether alerts route to this channel."
+        },
+        "events": {
+          "type": "array",
+          "description": "Subscribed alert event types (down, recovery, degraded, ssl_expiry)."
+        },
+        "secretHeader": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Optional custom header or SMS gateway label."
+        },
+        "lastTriggeredAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds when last dispatched."
+        },
+        "lastStatus": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Outcome of last dispatch."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "type",
+        "name",
+        "target",
+        "enabled",
+        "events",
+        "secretHeader",
+        "lastTriggeredAtMs",
+        "lastStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AlertLog": {
+      "title": "AlertLog",
+      "description": "Audit trail of instant alert notifications dispatched across channels.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "incidentId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Related incident ID or empty string."
+        },
+        "monitorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Related monitor ID."
+        },
+        "monitorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Monitor name."
+        },
+        "channelType": {
+          "type": "string",
+          "enum": ["sms", "slack", "pagerduty", "webhook"],
+          "description": "Channel type."
+        },
+        "channelName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Channel name."
+        },
+        "event": {
+          "type": "string",
+          "enum": ["down", "recovery", "degraded", "ssl_expiry", "test"],
+          "description": "Trigger event."
+        },
+        "deliveryStatus": {
+          "type": "string",
+          "enum": ["sent", "simulated", "failed"],
+          "description": "Delivery status."
+        },
+        "detail": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Server response or delivery summary."
+        },
+        "dispatchedAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds of dispatch."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        }
+      },
+      "required": [
+        "ownerId",
+        "incidentId",
+        "monitorId",
+        "monitorName",
+        "channelType",
+        "channelName",
+        "event",
+        "deliveryStatus",
+        "detail",
+        "dispatchedAtMs",
+        "createdAt"
+      ]
+    },
+    "PublicStatus": {
+      "title": "PublicStatus",
+      "description": "Non-PII public status page projection for a monitored service.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Public service name."
+        },
+        "displayHost": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Public service hostname."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["up", "down", "degraded", "paused"],
+          "description": "Public operational status."
+        },
+        "uptime30d": {
+          "type": "number",
+          "description": "30-day uptime percentage."
+        },
+        "lastLatencyMs": {
+          "type": "integer",
+          "description": "Latest response latency in milliseconds."
+        },
+        "lastCheckedAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds of latest check."
+        },
+        "activeIncidentMessage": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Public status banner message during outages."
+        },
+        "sslStatus": {
+          "type": "string",
+          "enum": ["valid", "expiring_soon", "expired", "invalid", "not_https", "unknown"],
+          "description": "Public SSL certificate status."
+        },
+        "sslDaysRemaining": {
+          "type": "integer",
+          "description": "Days remaining until SSL certificate expiry."
+        },
+        "regionCount": {
+          "type": "integer",
+          "description": "Number of monitored global regions."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether publicly visible."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "displayName",
+        "displayHost",
+        "status",
+        "uptime30d",
+        "lastLatencyMs",
+        "lastCheckedAtMs",
+        "activeIncidentMessage",
+        "sslStatus",
+        "sslDaysRemaining",
+        "regionCount",
+        "isPublic",
+        "updatedAt"
+      ]
+    },
+    "MaintenanceWindow": {
+      "title": "MaintenanceWindow",
+      "description": "Scheduled maintenance window that suppresses monitoring alerts and shows a public status banner.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Planned maintenance or deployment title."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Public-facing explanation of the planned maintenance."
+        },
+        "monitorIds": {
+          "type": "array",
+          "description": "Specific monitor IDs covered by this window, or empty array for all workspace monitors."
+        },
+        "startsAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds when maintenance begins."
+        },
+        "endsAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds when maintenance ends."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["scheduled", "active", "completed", "cancelled"],
+          "description": "Maintenance lifecycle status."
+        },
+        "suppressAlerts": {
+          "type": "boolean",
+          "description": "Whether monitoring alerts are paused during this window."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether to display an active maintenance banner on the public status page."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "description",
+        "monitorIds",
+        "startsAtMs",
+        "endsAtMs",
+        "status",
+        "suppressAlerts",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ApiToken": {
+      "title": "ApiToken",
+      "description": "Hashed read-only Bearer API token metadata for external Prometheus or Grafana scraping.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Human-friendly label for the Prometheus or Grafana scraper."
+        },
+        "tokenPrefix": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 24,
+          "description": "Non-secret prefix displayed in the UI for token identification."
+        },
+        "tokenHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "SHA-256 hex digest of the read-only Bearer token."
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["read:metrics"],
+          "description": "Strictly read-only metrics scraping scope."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "revoked"],
+          "description": "Token lifecycle state."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of token creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update or revocation."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "tokenPrefix",
+        "tokenHash",
+        "scope",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ScrapeFeed": {
+      "title": "ScrapeFeed",
+      "description": "Non-PII telemetry projection keyed by SHA-256 token hash for authenticated Prometheus/Grafana scraping.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "tokenId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent ApiToken document ID."
+        },
+        "revoked": {
+          "type": "boolean",
+          "description": "Whether the associated API token has been revoked."
+        },
+        "workspaceTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Workspace label for Prometheus metric labels."
+        },
+        "monitors": {
+          "type": "array",
+          "description": "Compact non-PII monitor metric snapshots (max 50 monitors)."
+        },
+        "updatedAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds of latest metric projection sync."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last sync."
+        }
+      },
+      "required": [
+        "ownerId",
+        "tokenId",
+        "revoked",
+        "workspaceTitle",
+        "monitors",
+        "updatedAtMs",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account documents containing email and workspace defaults."
+    },
+    "/public_workspaces/{ownerId}": {
+      "schema": { "$ref": "#/entities/PublicWorkspace" },
+      "description": "Publicly readable non-PII status page title and visibility."
+    },
+    "/monitors/{monitorId}": {
+      "schema": { "$ref": "#/entities/Monitor" },
+      "description": "Monitored endpoints owned by authenticated users."
+    },
+    "/monitors/{monitorId}/checks/{checkId}": {
+      "schema": { "$ref": "#/entities/MonitorCheck" },
+      "description": "Time-series ping checks for each monitor."
+    },
+    "/incidents/{incidentId}": {
+      "schema": { "$ref": "#/entities/Incident" },
+      "description": "Downtime incident records for tracking and CSV export."
+    },
+    "/integrations/{integrationId}": {
+      "schema": { "$ref": "#/entities/Integration" },
+      "description": "Private notification channel configs (SMS phone numbers, Slack/PagerDuty/Webhooks)."
+    },
+    "/alert_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AlertLog" },
+      "description": "Notification dispatch audit log."
+    },
+    "/public_status/{monitorId}": {
+      "schema": { "$ref": "#/entities/PublicStatus" },
+      "description": "Public non-PII service status projections."
+    },
+    "/maintenance_windows/{windowId}": {
+      "schema": { "$ref": "#/entities/MaintenanceWindow" },
+      "description": "Scheduled maintenance windows for alert pausing and public status banners."
+    },
+    "/api_tokens/{tokenId}": {
+      "schema": { "$ref": "#/entities/ApiToken" },
+      "description": "Owner-only hashed read-only Bearer token records for Prometheus and Grafana scraping."
+    },
+    "/scrape_feeds/{tokenHash}": {
+      "schema": { "$ref": "#/entities/ScrapeFeed" },
+      "description": "Capability-keyed non-PII metric projections for revocable Prometheus and Grafana scraping."
+    }
+  }
+}

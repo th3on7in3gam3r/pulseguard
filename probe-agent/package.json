@@ -1,0 +1,9 @@
+{
+  "name": "pulseguard-probe-agent",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Regional probe agent for PulseGuard multi-region uptime confirmation",
+  "engines": { "node": ">=20" },
+  "scripts": { "start": "node server.mjs" }
+}

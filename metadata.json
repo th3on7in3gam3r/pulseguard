@@ -1,0 +1,6 @@
+{
+  "name": "PulseGuard Uptime",
+  "description": "Real-time website uptime monitoring with instant SMS alerts, Slack, PagerDuty, custom webhooks, automated 30-second recovery checks, public status pages, and downloadable CSV incident logs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

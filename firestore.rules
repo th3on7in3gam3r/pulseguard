@@ -1,0 +1,594 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Hardened Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwnerUid(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'pageTitle', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'pageTitle', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == request.auth.uid && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.pageTitle is string && data.pageTitle.size() >= 1 && data.pageTitle.size() <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTokenHash(hash) {
+      return hash is string && hash.size() == 64 && hash.matches('^[a-f0-9]{64}$');
+    }
+
+    function isHexColor(val) {
+      return val is string && val.size() == 7 && val.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    function isValidPublicWorkspace(data, ownerId) {
+      return data.keys().hasAll([
+          'ownerId', 'pageTitle', 'isPublic', 'logoUrl', 'accentColor',
+          'operationalColor', 'degradedColor', 'outageColor', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'pageTitle', 'isPublic', 'logoUrl', 'accentColor',
+          'operationalColor', 'degradedColor', 'outageColor', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == ownerId && data.ownerId.size() <= 128
+        && data.pageTitle is string && data.pageTitle.size() >= 1 && data.pageTitle.size() <= 100
+        && data.isPublic is bool
+        && data.logoUrl is string && data.logoUrl.size() <= 65000
+        && (data.logoUrl == '' || data.logoUrl.matches('^data:image/(png|jpeg|webp|svg\\+xml);base64,[a-zA-Z0-9+/=]+$'))
+        && isHexColor(data.accentColor)
+        && isHexColor(data.operationalColor)
+        && isHexColor(data.degradedColor)
+        && isHexColor(data.outageColor)
+        && data.updatedAt is timestamp;
+    }
+
+    // Downtime is confirmed only when >= 3 regions fail together (lib/types.ts MIN_CONFIRM_REGIONS).
+    function hasConfirmQuorum(data) {
+      return data.regions.size() >= 3;
+    }
+
+    function isValidMonitor(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'url', 'status', 'normalIntervalSec', 'downRetrySec',
+          'timeoutMs', 'lastStatusCode', 'lastLatencyMs', 'lastError',
+          'uptime24h', 'uptime30d', 'isPublic', 'simulatedDown', 'activeIncidentId',
+          'lastCheckedAtMs', 'regions', 'regionSummary', 'sslWarnDays', 'sslStatus',
+          'sslExpiresAtMs', 'sslDaysRemaining', 'sslIssuer', 'sslSubject', 'sslError',
+          'sslLastAlertedAtMs', 'sslLastCheckedAtMs', 'sslLastAlertMilestone',
+          'keywordMode', 'keywordRule', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'url', 'status', 'normalIntervalSec', 'downRetrySec',
+          'timeoutMs', 'lastStatusCode', 'lastLatencyMs', 'lastError',
+          'uptime24h', 'uptime30d', 'isPublic', 'simulatedDown', 'activeIncidentId',
+          'lastCheckedAtMs', 'regions', 'regionSummary', 'sslWarnDays', 'sslStatus',
+          'sslExpiresAtMs', 'sslDaysRemaining', 'sslIssuer', 'sslSubject', 'sslError',
+          'sslLastAlertedAtMs', 'sslLastCheckedAtMs', 'sslLastAlertMilestone',
+          'keywordMode', 'keywordRule', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.url is string && data.url.size() >= 8 && data.url.size() <= 500 && data.url.matches('^https?://.+')
+        && data.status in ['up', 'down', 'degraded', 'paused']
+        && data.normalIntervalSec is int && data.normalIntervalSec >= 30 && data.normalIntervalSec <= 3600
+        && data.downRetrySec is int && data.downRetrySec >= 10 && data.downRetrySec <= 300
+        && data.timeoutMs is int && data.timeoutMs >= 1000 && data.timeoutMs <= 30000
+        && data.lastStatusCode is int && data.lastStatusCode >= 0 && data.lastStatusCode <= 599
+        && data.lastLatencyMs is int && data.lastLatencyMs >= 0 && data.lastLatencyMs <= 60000
+        && data.lastError is string && data.lastError.size() <= 500
+        && data.uptime24h is number && data.uptime24h >= 0 && data.uptime24h <= 100
+        && data.uptime30d is number && data.uptime30d >= 0 && data.uptime30d <= 100
+        && data.isPublic is bool
+        && data.simulatedDown is bool
+        && data.activeIncidentId is string && data.activeIncidentId.size() <= 128
+        && data.lastCheckedAtMs is int && data.lastCheckedAtMs >= 0
+        // Legacy docs may hold 1-2 regions; create/edit require >= 3 (hasConfirmQuorum).
+        && data.regions is list && data.regions.size() >= 1 && data.regions.size() <= 7
+        && data.regions[0] is string
+        && data.regions.hasOnly(['us-east', 'us-west', 'eu-central', 'eu-west', 'ap-northeast', 'ap-southeast', 'sa-east'])
+        && data.regionSummary is string && data.regionSummary.size() <= 300
+        && data.sslWarnDays is int && data.sslWarnDays >= 1 && data.sslWarnDays <= 90
+        && data.sslStatus in ['valid', 'expiring_soon', 'expired', 'invalid', 'not_https', 'unknown']
+        && data.sslExpiresAtMs is int && data.sslExpiresAtMs >= 0
+        && data.sslDaysRemaining is int && data.sslDaysRemaining >= -3650 && data.sslDaysRemaining <= 36500
+        && data.sslIssuer is string && data.sslIssuer.size() <= 150
+        && data.sslSubject is string && data.sslSubject.size() <= 200
+        && data.sslError is string && data.sslError.size() <= 300
+        && data.sslLastAlertedAtMs is int && data.sslLastAlertedAtMs >= 0
+        && data.sslLastCheckedAtMs is int && data.sslLastCheckedAtMs >= 0
+        && data.sslLastAlertMilestone in [-1, 0, 7, 15, 30]
+        && data.keywordMode in ['none', 'substring', 'json_key']
+        && data.keywordRule is string && data.keywordRule.size() <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMonitorCheck(data, monitorId) {
+      return data.keys().hasAll([
+          'ownerId', 'monitorId', 'status', 'httpCode', 'latencyMs',
+          'checkedAtMs', 'error', 'isRecoveryProbe', 'regionsChecked', 'regionDetail', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'monitorId', 'status', 'httpCode', 'latencyMs',
+          'checkedAtMs', 'error', 'isRecoveryProbe', 'regionsChecked', 'regionDetail', 'createdAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.monitorId is string && data.monitorId == monitorId && isValidId(data.monitorId)
+        && data.status in ['up', 'down', 'degraded']
+        && data.httpCode is int && data.httpCode >= 0 && data.httpCode <= 599
+        && data.latencyMs is int && data.latencyMs >= 0 && data.latencyMs <= 60000
+        && data.checkedAtMs is int && data.checkedAtMs >= 0
+        && data.error is string && data.error.size() <= 300
+        && data.isRecoveryProbe is bool
+        && data.regionsChecked is string && data.regionsChecked.size() <= 200
+        && data.regionDetail is string && data.regionDetail.size() <= 500
+        && data.createdAt is timestamp;
+    }
+
+    function isValidIncident(data) {
+      return data.keys().hasAll([
+          'ownerId', 'monitorId', 'monitorName', 'monitorUrl', 'status', 'cause',
+          'httpCode', 'startedAtMs', 'resolvedAtMs', 'durationSec', 'retryCount',
+          'notificationsSummary', 'isPublic', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'monitorId', 'monitorName', 'monitorUrl', 'status', 'cause',
+          'httpCode', 'startedAtMs', 'resolvedAtMs', 'durationSec', 'retryCount',
+          'notificationsSummary', 'isPublic', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.monitorId is string && isValidId(data.monitorId)
+        && data.monitorName is string && data.monitorName.size() >= 1 && data.monitorName.size() <= 100
+        && data.monitorUrl is string && data.monitorUrl.size() >= 8 && data.monitorUrl.size() <= 500 && data.monitorUrl.matches('^https?://.+')
+        && data.status in ['down', 'resolved']
+        && data.cause is string && data.cause.size() >= 1 && data.cause.size() <= 500
+        && data.httpCode is int && data.httpCode >= 0 && data.httpCode <= 599
+        && data.startedAtMs is int && data.startedAtMs >= 0
+        && data.resolvedAtMs is int && data.resolvedAtMs >= 0
+        && data.durationSec is int && data.durationSec >= 0
+        && data.retryCount is int && data.retryCount >= 1
+        && data.notificationsSummary is string && data.notificationsSummary.size() <= 300
+        && data.isPublic is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidIntegration(data) {
+      return data.keys().hasAll([
+          'ownerId', 'type', 'name', 'target', 'enabled', 'events',
+          'secretHeader', 'lastTriggeredAtMs', 'lastStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'type', 'name', 'target', 'enabled', 'events',
+          'secretHeader', 'lastTriggeredAtMs', 'lastStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.type in ['sms', 'slack', 'pagerduty', 'webhook']
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.target is string && data.target.size() >= 3 && data.target.size() <= 500
+        && data.enabled is bool
+        && data.events is list && data.events.size() >= 1 && data.events.size() <= 4
+        && data.events[0] is string
+        && data.events.hasOnly(['down', 'recovery', 'degraded', 'ssl_expiry'])
+        && data.secretHeader is string && data.secretHeader.size() <= 200
+        && data.lastTriggeredAtMs is int && data.lastTriggeredAtMs >= 0
+        && data.lastStatus is string && data.lastStatus.size() <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAlertLog(data) {
+      return data.keys().hasAll([
+          'ownerId', 'incidentId', 'monitorId', 'monitorName', 'channelType',
+          'channelName', 'event', 'deliveryStatus', 'detail', 'dispatchedAtMs', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'incidentId', 'monitorId', 'monitorName', 'channelType',
+          'channelName', 'event', 'deliveryStatus', 'detail', 'dispatchedAtMs', 'createdAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.incidentId is string && data.incidentId.size() <= 128
+        && data.monitorId is string && isValidId(data.monitorId)
+        && data.monitorName is string && data.monitorName.size() >= 1 && data.monitorName.size() <= 100
+        && data.channelType in ['sms', 'slack', 'pagerduty', 'webhook']
+        && data.channelName is string && data.channelName.size() >= 1 && data.channelName.size() <= 100
+        && data.event in ['down', 'recovery', 'degraded', 'ssl_expiry', 'test']
+        && data.deliveryStatus in ['sent', 'simulated', 'failed']
+        && data.detail is string && data.detail.size() <= 500
+        && data.dispatchedAtMs is int && data.dispatchedAtMs >= 0
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPublicStatus(data) {
+      return data.keys().hasAll([
+          'ownerId', 'displayName', 'displayHost', 'status', 'uptime30d',
+          'lastLatencyMs', 'lastCheckedAtMs', 'activeIncidentMessage',
+          'sslStatus', 'sslDaysRemaining', 'regionCount', 'isPublic', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'displayName', 'displayHost', 'status', 'uptime30d',
+          'lastLatencyMs', 'lastCheckedAtMs', 'activeIncidentMessage',
+          'sslStatus', 'sslDaysRemaining', 'regionCount', 'isPublic', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.displayHost is string && data.displayHost.size() >= 1 && data.displayHost.size() <= 200
+        && data.status in ['up', 'down', 'degraded', 'paused']
+        && data.uptime30d is number && data.uptime30d >= 0 && data.uptime30d <= 100
+        && data.lastLatencyMs is int && data.lastLatencyMs >= 0 && data.lastLatencyMs <= 60000
+        && data.lastCheckedAtMs is int && data.lastCheckedAtMs >= 0
+        && data.activeIncidentMessage is string && data.activeIncidentMessage.size() <= 300
+        && data.sslStatus in ['valid', 'expiring_soon', 'expired', 'invalid', 'not_https', 'unknown']
+        && data.sslDaysRemaining is int && data.sslDaysRemaining >= -3650 && data.sslDaysRemaining <= 36500
+        && data.regionCount is int && data.regionCount >= 1 && data.regionCount <= 7
+        && data.isPublic is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMaintenanceWindow(data) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'description', 'monitorIds', 'startsAtMs',
+          'endsAtMs', 'status', 'suppressAlerts', 'isPublic', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'description', 'monitorIds', 'startsAtMs',
+          'endsAtMs', 'status', 'suppressAlerts', 'isPublic', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.description is string && data.description.size() <= 500
+        && data.monitorIds is list && data.monitorIds.size() <= 25
+        && (data.monitorIds.size() == 0 || isValidId(data.monitorIds[0]))
+        && data.startsAtMs is int && data.startsAtMs >= 0
+        && data.endsAtMs is int && data.endsAtMs > data.startsAtMs
+        && data.status in ['scheduled', 'active', 'completed', 'cancelled']
+        && data.suppressAlerts is bool
+        && data.isPublic is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidApiToken(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'tokenPrefix', 'tokenHash', 'scope',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'tokenPrefix', 'tokenHash', 'scope',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.tokenPrefix is string && data.tokenPrefix.size() >= 4 && data.tokenPrefix.size() <= 24
+        && isValidTokenHash(data.tokenHash)
+        && data.scope == 'read:metrics'
+        && data.status in ['active', 'revoked']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidScrapeFeed(data) {
+      return data.keys().hasAll([
+          'ownerId', 'tokenId', 'revoked', 'workspaceTitle',
+          'monitors', 'updatedAtMs', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'tokenId', 'revoked', 'workspaceTitle',
+          'monitors', 'updatedAtMs', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && isValidId(data.tokenId)
+        && data.revoked is bool
+        && data.workspaceTitle is string && data.workspaceTitle.size() >= 1 && data.workspaceTitle.size() <= 100
+        && data.monitors is list && data.monitors.size() <= 50
+        && (data.monitors.size() == 0 || data.monitors[0] is map)
+        && data.updatedAtMs is int && data.updatedAtMs >= 0
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Match Blocks ---
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwnerUid(userId);
+      allow list: if false;
+      allow create: if isValidId(userId) && isOwnerUid(userId)
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isOwnerUid(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'pageTitle', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /public_workspaces/{ownerId} {
+      allow get: if isValidId(ownerId) && (existing().isPublic == true || isOwnerUid(ownerId));
+      allow list: if false;
+      allow create: if isValidId(ownerId) && isOwnerUid(ownerId)
+        && isValidPublicWorkspace(incoming(), ownerId)
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(ownerId) && isOwnerUid(ownerId)
+        && isValidPublicWorkspace(incoming(), ownerId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'pageTitle', 'isPublic', 'logoUrl', 'accentColor',
+          'operationalColor', 'degradedColor', 'outageColor', 'updatedAt'
+        ]);
+      allow delete: if isValidId(ownerId) && isOwnerUid(ownerId);
+    }
+
+    match /monitors/{monitorId} {
+      allow get: if isValidId(monitorId) && isVerified() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(monitorId) && isVerified()
+        && isValidMonitor(incoming())
+        && hasConfirmQuorum(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(monitorId) && isVerified()
+        && existing().ownerId == request.auth.uid
+        && isValidMonitor(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Edit monitor settings (including regions, SSL threshold, and keyword validation)
+          (incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'url', 'normalIntervalSec', 'downRetrySec', 'timeoutMs',
+            'isPublic', 'status', 'regions', 'sslWarnDays', 'keywordMode', 'keywordRule', 'updatedAt'
+          ]) && hasConfirmQuorum(incoming())) ||
+          // Action: Record health check / multi-region / SSL telemetry / outage transition
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'lastStatusCode', 'lastLatencyMs', 'lastError',
+            'uptime24h', 'uptime30d', 'activeIncidentId', 'lastCheckedAtMs',
+            'regions', 'regionSummary', 'sslWarnDays', 'sslStatus', 'sslExpiresAtMs',
+            'sslDaysRemaining', 'sslIssuer', 'sslSubject', 'sslError', 'sslLastAlertedAtMs',
+            'sslLastCheckedAtMs', 'sslLastAlertMilestone', 'keywordMode', 'keywordRule', 'updatedAt'
+          ]) ||
+          // Action: Toggle outage simulation
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'simulatedDown', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(monitorId) && isVerified() && existing().ownerId == request.auth.uid;
+
+      match /checks/{checkId} {
+        allow get: if isValidId(monitorId) && isValidId(checkId) && isVerified()
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/monitors/$(monitorId)).data.ownerId == request.auth.uid;
+        allow list: if isValidId(monitorId) && isVerified() && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(monitorId) && isValidId(checkId) && isVerified()
+          && isValidMonitorCheck(incoming(), monitorId)
+          && incoming().createdAt == request.time
+          && get(/databases/$(database)/documents/monitors/$(monitorId)).data.ownerId == request.auth.uid;
+        allow update: if false;
+        allow delete: if isValidId(monitorId) && isValidId(checkId) && isVerified()
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/monitors/$(monitorId)).data.ownerId == request.auth.uid;
+      }
+    }
+
+    match /incidents/{incidentId} {
+      allow get: if isValidId(incidentId) && isVerified() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(incidentId) && isVerified()
+        && isValidIncident(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/monitors/$(incoming().monitorId))
+        && get(/databases/$(database)/documents/monitors/$(incoming().monitorId)).data.ownerId == request.auth.uid;
+      allow update: if isValidId(incidentId) && isVerified()
+        && existing().ownerId == request.auth.uid
+        && existing().status != 'resolved'
+        && isValidIncident(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().monitorId == existing().monitorId
+        && incoming().startedAtMs == existing().startedAtMs
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Increment 30s recovery probe count / notification summary
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'retryCount', 'notificationsSummary', 'cause', 'httpCode', 'updatedAt'
+          ]) ||
+          // Action: Resolve incident
+          (
+            incoming().status == 'resolved'
+            && incoming().resolvedAtMs >= existing().startedAtMs
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'resolvedAtMs', 'durationSec', 'retryCount', 'notificationsSummary', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(incidentId) && isVerified() && existing().ownerId == request.auth.uid;
+    }
+
+    match /integrations/{integrationId} {
+      allow get: if isValidId(integrationId) && isVerified() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(integrationId) && isVerified()
+        && isValidIntegration(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(integrationId) && isVerified()
+        && existing().ownerId == request.auth.uid
+        && isValidIntegration(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Edit integration config
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'type', 'name', 'target', 'enabled', 'events', 'secretHeader', 'updatedAt'
+          ]) ||
+          // Action: Update dispatch telemetry
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'lastTriggeredAtMs', 'lastStatus', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(integrationId) && isVerified() && existing().ownerId == request.auth.uid;
+    }
+
+    match /alert_logs/{logId} {
+      allow get: if isValidId(logId) && isVerified() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(logId) && isVerified()
+        && isValidAlertLog(incoming())
+        && incoming().createdAt == request.time
+        && (
+          (incoming().monitorId == 'test' && incoming().event == 'test') ||
+          (
+            exists(/databases/$(database)/documents/monitors/$(incoming().monitorId))
+            && get(/databases/$(database)/documents/monitors/$(incoming().monitorId)).data.ownerId == request.auth.uid
+          )
+        );
+      allow update: if false;
+      allow delete: if isValidId(logId) && isVerified() && existing().ownerId == request.auth.uid;
+    }
+
+    match /public_status/{monitorId} {
+      allow get: if isValidId(monitorId) && (existing().isPublic == true || (isVerified() && existing().ownerId == request.auth.uid));
+      allow list: if existing().isPublic == true || (isVerified() && existing().ownerId == request.auth.uid);
+      allow create: if isValidId(monitorId) && isVerified()
+        && isValidPublicStatus(incoming())
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/monitors/$(monitorId))
+        && get(/databases/$(database)/documents/monitors/$(monitorId)).data.ownerId == request.auth.uid;
+      allow update: if isValidId(monitorId) && isVerified()
+        && existing().ownerId == request.auth.uid
+        && isValidPublicStatus(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'displayHost', 'status', 'uptime30d',
+          'lastLatencyMs', 'lastCheckedAtMs', 'activeIncidentMessage',
+          'sslStatus', 'sslDaysRemaining', 'regionCount', 'isPublic', 'updatedAt'
+        ]);
+      allow delete: if isValidId(monitorId) && isVerified() && existing().ownerId == request.auth.uid;
+    }
+
+    match /maintenance_windows/{windowId} {
+      allow get: if isValidId(windowId) && (existing().isPublic == true || (isVerified() && existing().ownerId == request.auth.uid));
+      allow list: if existing().isPublic == true || (isVerified() && existing().ownerId == request.auth.uid);
+      allow create: if isValidId(windowId) && isVerified()
+        && isValidMaintenanceWindow(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(windowId) && isVerified()
+        && existing().ownerId == request.auth.uid
+        && existing().status != 'completed'
+        && existing().status != 'cancelled'
+        && isValidMaintenanceWindow(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Edit scheduled maintenance details
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'description', 'monitorIds', 'startsAtMs', 'endsAtMs',
+            'suppressAlerts', 'isPublic', 'status', 'updatedAt'
+          ]) ||
+          // Action: End or cancel maintenance window
+          (
+            incoming().status in ['completed', 'cancelled']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'endsAtMs', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(windowId) && isVerified() && existing().ownerId == request.auth.uid;
+    }
+
+    match /api_tokens/{tokenId} {
+      allow get: if isValidId(tokenId) && isVerified() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(tokenId) && isVerified()
+        && isValidApiToken(incoming())
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(tokenId) && isVerified()
+        && existing().ownerId == request.auth.uid
+        && existing().status == 'active'
+        && isValidApiToken(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().tokenHash == existing().tokenHash
+        && incoming().tokenPrefix == existing().tokenPrefix
+        && incoming().scope == existing().scope
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().status == 'revoked'
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isValidId(tokenId) && isVerified() && existing().ownerId == request.auth.uid;
+    }
+
+    match /scrape_feeds/{tokenHash} {
+      allow get: if isValidTokenHash(tokenHash)
+        && (existing().revoked == false || (isVerified() && existing().ownerId == request.auth.uid));
+      allow list: if false;
+      allow create: if isValidTokenHash(tokenHash) && isVerified()
+        && isValidScrapeFeed(incoming())
+        && incoming().revoked == false
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/api_tokens/$(incoming().tokenId))
+        && get(/databases/$(database)/documents/api_tokens/$(incoming().tokenId)).data.ownerId == request.auth.uid
+        && get(/databases/$(database)/documents/api_tokens/$(incoming().tokenId)).data.tokenHash == tokenHash;
+      allow update: if isValidTokenHash(tokenHash) && isVerified()
+        && existing().ownerId == request.auth.uid
+        && isValidScrapeFeed(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().tokenId == existing().tokenId
+        && incoming().updatedAt == request.time
+        && (
+          (
+            existing().revoked == false
+            && incoming().revoked == false
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'workspaceTitle', 'monitors', 'updatedAtMs', 'updatedAt'
+            ])
+          ) || (
+            incoming().revoked == true
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'revoked', 'monitors', 'updatedAtMs', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidTokenHash(tokenHash) && isVerified() && existing().ownerId == request.auth.uid;
+    }
+  }
+}
